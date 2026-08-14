@@ -18,7 +18,7 @@ import { messagesRepo } from '../db.js'
 // track, emit the new song as soon as the intro segment begins. The DJ voice
 // then rides over the new track's intro instead of leaving a long silence.
 
-const PER_WORD_MS = 220
+const PER_WORD_MS = 240
 const PAUSE_BETWEEN_MS = Number(process.env.ZENDIA_DJ_PAUSE_MS ?? 180_000)
 const MIN_TURN_MS = Number(process.env.ZENDIA_DJ_MIN_TURN_MS ?? 8000)
 const CLAUDE_TIMEOUT_MS = 30_000
