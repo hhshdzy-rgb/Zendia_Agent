@@ -6,6 +6,8 @@ export type Song = {
   positionSec: number
   streamUrl?: string
   id?: number
+  /** Album cover URL, fed to the OS media session for lock-screen artwork. */
+  artworkUrl?: string
 }
 
 export type WordTiming = {

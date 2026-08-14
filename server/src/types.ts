@@ -11,6 +11,9 @@ export type Song = {
   // Stable identity, for example an NCM song id. Used so a fresh signed URL
   // for the same track does not restart playback.
   id?: number
+  // Album cover URL. Client feeds it to the OS media session so the track
+  // shows real artwork on the lock screen / notification shade.
+  artworkUrl?: string
 }
 
 export type WordTiming = {

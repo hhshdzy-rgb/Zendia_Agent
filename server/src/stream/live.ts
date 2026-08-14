@@ -82,6 +82,7 @@ async function resolvePlayQueue(queries: string[], excludeIds = new Set<number>(
         streamUrl: url.url,
         durationSec: 0,
         positionSec: 0,
+        ...(hit.artworkUrl && { artworkUrl: hit.artworkUrl }),
       }
     }
   }

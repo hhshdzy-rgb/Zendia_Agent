@@ -22,6 +22,8 @@ export type NcmSong = {
   artists: string[]
   album: string
   fee?: number
+  /** Album cover, https-normalized. Feeds the OS lock-screen artwork. */
+  artworkUrl?: string
 }
 
 export type NcmPlaylist = {
@@ -37,7 +39,7 @@ type CloudSearchBody = {
       id: number
       name: string
       ar?: Array<{ name: string }>
-      al?: { name: string }
+      al?: { name: string; picUrl?: string }
       fee?: number
     }>
   }
@@ -81,6 +83,14 @@ type PlaylistDetailBody = {
   }
 }
 
+// NCM hands back `http://p1.music.126.net/...`. Force https so the artwork
+// still loads if the PWA is ever served over TLS — a mixed-content block
+// would silently leave the lock screen blank.
+function normalizeArtwork(picUrl: string | undefined): string | undefined {
+  if (!picUrl) return undefined
+  return picUrl.replace(/^http:\/\//, 'https://')
+}
+
 export async function searchSong(keywords: string, limit = 5): Promise<NcmSong[]> {
   ensureCookieWarning()
   const res = await api.cloudsearch({
@@ -91,13 +101,17 @@ export async function searchSong(keywords: string, limit = 5): Promise<NcmSong[]
   })
   const body = res.body as CloudSearchBody
   const songs = body.result?.songs ?? []
-  return songs.map((s) => ({
-    id: s.id,
-    name: s.name,
-    artists: (s.ar ?? []).map((a) => a.name),
-    album: s.al?.name ?? '',
-    fee: s.fee,
-  }))
+  return songs.map((s) => {
+    const artworkUrl = normalizeArtwork(s.al?.picUrl)
+    return {
+      id: s.id,
+      name: s.name,
+      artists: (s.ar ?? []).map((a) => a.name),
+      album: s.al?.name ?? '',
+      fee: s.fee,
+      ...(artworkUrl && { artworkUrl }),
+    }
+  })
 }
 
 export async function getSongUrl(

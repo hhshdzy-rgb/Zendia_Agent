@@ -10,6 +10,7 @@ import BottomMiniPlayer from '../components/BottomMiniPlayer'
 import ChatInput from '../components/ChatInput'
 import StationFooter from '../components/StationFooter'
 import { usePlayerStream } from '../hooks/usePlayerStream'
+import { useMediaSession } from '../hooks/useMediaSession'
 import { countSpeakable } from '../lib/tokenize'
 import './Player.css'
 
@@ -239,18 +240,31 @@ export default function Player() {
     }
   }, [userVolume])
 
-  const togglePlay = () => {
+  // Split out from togglePlay because the OS media session needs distinct
+  // play and pause commands — the lock screen knows which state it wants,
+  // and a toggle would invert if our `paused` mirror ever lagged the
+  // element's real state.
+  const startPlayback = () => {
     const audio = audioRef.current
     if (!audio) return
     ensureMusicAudioGraph()
     ensureTtsAudioGraph()
     musicAudioCtxRef.current?.resume().catch(() => {})
     ttsAudioCtxRef.current?.resume().catch(() => {})
-    if (audio.paused) {
-      audio.play().catch((err) => console.warn('audio.play() rejected', err))
-    } else {
-      audio.pause()
-    }
+    audio.play().catch((err) => console.warn('audio.play() rejected', err))
+  }
+
+  // Pausing the music is enough to silence the DJ too: the music element's
+  // 'pause' event drives `paused`, and the TTS play/pause effect follows it.
+  const pausePlayback = () => {
+    audioRef.current?.pause()
+  }
+
+  const togglePlay = () => {
+    const audio = audioRef.current
+    if (!audio) return
+    if (audio.paused) startPlayback()
+    else pausePlayback()
   }
 
   const skipSong = () => {
@@ -334,6 +348,17 @@ export default function Player() {
     positionSec: position,
     durationSec: duration || state.song.durationSec,
   }
+
+  // Lock screen / notification shade / hardware buttons.
+  useMediaSession({
+    song: state.song,
+    paused,
+    positionSec: position,
+    durationSec: songWithLiveTime.durationSec,
+    onPlay: startPlayback,
+    onPause: pausePlayback,
+    onSkip: skipSong,
+  })
 
   return (
     <div className="view-player">
