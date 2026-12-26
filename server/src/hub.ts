@@ -292,6 +292,8 @@ export class Hub {
       case 'song':
         this.song = event.song
         this.handoffReason = null
+        // A real song is on: what was offered to start with is over.
+        if (event.song.id) this.picks = null
         if (this.lyrics?.songId !== event.song.id) this.lyrics = null
         return
       case 'lyrics':

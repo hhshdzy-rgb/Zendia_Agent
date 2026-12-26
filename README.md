@@ -88,8 +88,9 @@ npm start                            # open http://localhost:8910
 
 Opening the page offers three songs, chosen from your taste, the hour and the
 weather (one model call and a few searches, even if you never press anything).
-Pick one and it plays, followed by the other two; play starts with the first.
-A refresh shows the same three. Closing the page does not stop the music;
+Only the one you pick is played (play takes the first); the other two are
+dropped, and so are all three if you ask for a song instead. Until something
+plays, a refresh shows the same three. Closing the page does not stop the music;
 stopping the server does. After pulling new code, run `npm run install:all` and
 `npm run build`, then restart the server.
 

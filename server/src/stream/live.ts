@@ -16,8 +16,8 @@ import { messagesRepo } from '../db.js'
 // 3. resolve the next song and synthesize DJ voice
 // 4. play both on this computer and mirror song/message events over the hub
 //
-// Opening the page offers three songs to start with; the one chosen plays first
-// and the other two follow it.
+// Opening the page offers three songs to start with. Only the one chosen is
+// played; the offer is dropped as soon as anything starts.
 //
 // Every song is the model's choice. While one plays, the next is picked and its
 // introduction voiced, so that skipping or reaching the end starts it at once.
@@ -132,8 +132,8 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
   // The songs on the start screen, being chosen or chosen; empty if that failed.
   let offered: Promise<NcmSong[]> | null = null
   let offerFailed = false
-  // Offered songs still to be played, in order. They come before any new pick.
-  let lineup: NcmSong[] = []
+  // The offered song to open with, until it is playing.
+  let opening: NcmSong | null = null
   // Set by switching language after this song was introduced: nothing more is
   // said about it unprompted, and the new language starts with the next one.
   let keepQuiet = false
@@ -479,7 +479,9 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
     const fresh: NcmSong[] = []
     const repeats: NcmSong[] = []
     const failed: string[] = []
-    for (let attempt = 0; attempt < 2 && fresh.length < PICKS && !stopped; attempt++) {
+    // Once something else is playing, there is nothing left to offer.
+    const wanted = () => fresh.length < PICKS && !stopped && lastSongId === undefined
+    for (let attempt = 0; attempt < 2 && wanted(); attempt++) {
       const reply = await askDj(
         directive,
         failed.length > 0
@@ -488,7 +490,7 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
       )
       if (!reply) break
       // A batch at a time: the page is waiting, and one search takes over a second.
-      for (let i = 0; i < reply.play.length && fresh.length < PICKS && !stopped; i += PICKS) {
+      for (let i = 0; i < reply.play.length && wanted(); i += PICKS) {
         const batch = reply.play.slice(i, i + PICKS)
         const results = await Promise.all(
           batch.map((query) => resolvePlayQueue([query], undefined, recentIds)),
@@ -517,7 +519,7 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
       .then((songs) => {
         offerFailed = songs.length === 0
         console.log(`[live] offering: ${songs.map((s) => s.name).join(' / ') || 'nothing'}`)
-        if (!stopped) {
+        if (!stopped && lastSongId === undefined) {
           hub.emit({
             type: 'picks',
             picks: {
@@ -536,27 +538,28 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
       })
   }
 
-  // The listener chose one of the offered songs: it plays now, the rest follow.
+  // The listener chose one of the offered songs: it plays now.
   async function playPick(id: string) {
     if (lastSongId !== undefined || !offered) return
     const songs = await offered
     const chosen = songs.find((s) => s.id === id)
     // Something else may have started meanwhile.
     if (!chosen || stopped || lastSongId !== undefined) return
-    lineup = [chosen, ...songs.filter((s) => s !== chosen)]
+    opening = chosen
     upcoming = null
     draft++
     skipToNext()
   }
 
-  // The offered songs first, then a new choice each time. Pressing play instead
-  // of choosing one starts with the first of them.
+  // What to put on next. To open with: the offered song they chose, or the first
+  // of them if they pressed play instead. After that, a new choice each time.
   async function chooseNext(): Promise<NcmSong | null> {
     if (lastSongId === undefined && offered) {
       const songs = await offered
-      if (lineup.length === 0) lineup = songs
+      // They may have asked for something else while it was being put together.
+      if (lastSongId === undefined) opening ??= songs[0] ?? null
     }
-    return lineup[0] ?? pickSong()
+    return opening ?? pickSong()
   }
 
   // The introduction is looked up on the web and written for this exact track.
@@ -709,9 +712,9 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
     if (!next) return false
     if (!force && (!wanting || player.hasTrack)) return false
     if (next.id === lastSongId && player.hasTrack) return false
-    // Asking for something else at the start replaces what was offered.
-    if (lastSongId === undefined && !lineup.some((s) => s.id === next.id)) lineup = []
-    lineup = lineup.filter((s) => s.id !== next.id)
+    // Whatever starts, the songs offered and not taken are forgotten.
+    offered = null
+    opening = null
 
     const song: Song = {
       id: next.id,

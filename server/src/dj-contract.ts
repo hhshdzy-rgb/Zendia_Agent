@@ -140,10 +140,10 @@ export function buildDjDirective(
       'Do not continue your previous monologue. Address THEM.',
     )
   } else if (mode === 'lineup') {
-    // Offered on the start screen, then played in this order.
+    // Offered on the start screen for the listener to choose one.
     lines.push(
       '',
-      'The station is about to open. Choose songs to offer the listener to start with, three of which will be heard one after another.',
+      'The station is about to open. Choose songs to offer the listener to start with: three are shown and they take one.',
       'Put 6 to 8 different songs, each by a different artist, in play[] as search queries, best first: the first three that can be played are offered, and many cannot.',
       'Set say to "ok". The introductions are written later.',
     )
