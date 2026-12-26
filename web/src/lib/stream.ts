@@ -1,4 +1,4 @@
-import type { ClientEvent, Language, Lyrics, Message, Picks, PlayerStatus, Song, WeatherSnapshot } from '../types'
+import type { A2uiMessage, ClientEvent, Language, Lyrics, Message, Picks, PlayerStatus, Song, WeatherSnapshot } from '../types'
 
 export type ServerEvent =
   | { type: 'hello'; sessionStartedAt: number; weather?: WeatherSnapshot }
@@ -8,12 +8,17 @@ export type ServerEvent =
   | { type: 'player'; player: PlayerStatus }
   | { type: 'language'; language: Language }
   | { type: 'picks'; picks: Picks }
+  // The song after the one on; `title` is null while it is being chosen, and
+  // `next` is null when nothing is being chosen.
+  | { type: 'next_song'; next: { title: string | null } | null }
   | { type: 'tts_state'; state: 'speaking' | 'idle' }
   | { type: 'dj_thinking'; on: boolean }
   | { type: 'message_new'; message: Message }
   | { type: 'message_word'; id: string; wordIdx: number }
   | { type: 'message_done'; id: string }
-  | { type: 'weather'; weather: WeatherSnapshot }
+  // More of a card: A2UI messages to add to those the message already has.
+  | { type: 'message_a2ui'; id: string; messages: A2uiMessage[] }
+  | { type: 'weather'; weather?: WeatherSnapshot }
 
 export type EventStream = {
   subscribe: (handler: (e: ServerEvent) => void) => () => void

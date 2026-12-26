@@ -5,23 +5,21 @@ type Props = {
   thinking: boolean
 }
 
-// The status line: what the DJ is doing right now.
-//   - Speaking → green pulse + "BROADCASTING" + moving bars
-//   - Thinking → amber blink + "STANDBY"
-//   - Idle     → green slow pulse + "ON THE LINE"
+// What the DJ is doing right now, beside its name.
+//   - Speaking → green pulse + moving bars
+//   - Thinking → amber blink
+//   - Idle     → green slow pulse
+// There is no room for a second word, so only screen readers get one.
 
 export default function OnAirBadge({ speaking, thinking }: Props) {
   const stateClass = speaking ? 'is-speaking' : thinking ? 'is-thinking' : 'is-idle'
-  const subLabel = speaking ? 'BROADCASTING' : thinking ? 'STANDBY' : 'ON THE LINE'
+  const subLabel = speaking ? 'BROADCASTING' : thinking ? 'STANDBY' : null
 
   return (
     <div className={`on-air ${stateClass}`} aria-live="polite">
       <span className="on-air-dot" aria-hidden="true" />
       <span className="on-air-label">ON AIR</span>
-      <span className="on-air-sep" aria-hidden="true">
-        ·
-      </span>
-      <span>{subLabel}</span>
+      {subLabel && <span className="sr-only">{subLabel}</span>}
       {speaking && <DJWaveform />}
     </div>
   )

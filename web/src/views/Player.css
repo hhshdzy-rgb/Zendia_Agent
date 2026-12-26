@@ -31,9 +31,42 @@
 .player-header {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 16px 20px 10px;
+  gap: 8px;
+  padding: 16px 14px 10px 12px;
   font-family: var(--mono);
+}
+
+.identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 5px 12px 5px 5px;
+  border-radius: 999px;
+  background: #26262b;
+}
+
+.identity .avatar {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  font-size: 20px;
+}
+
+.identity .on-air {
+  gap: 6px;
+  padding: 0;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .avatar {
@@ -91,6 +124,66 @@
   50% { opacity: 1; }
 }
 
+/* ---------- Status row and next song ---------- */
+/* The weather has a centred line of its own; the city picker that it opens
+   takes the full width under it. */
+.status-row {
+  padding: 0 12px 8px;
+}
+
+.status-row .weather-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.status-row button.weather-strip {
+  width: auto;
+  max-width: 100%;
+  padding: 0;
+  white-space: nowrap;
+}
+
+.status-row .city-picker {
+  align-self: stretch;
+  padding: 10px 8px 4px;
+}
+
+.weather-strip-place,
+.weather-strip-desc {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Short of room, the sky is cut before the name of the place. */
+.weather-strip-desc {
+  flex-shrink: 20;
+}
+
+.next-up {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin: 0;
+  padding: 0 20px 10px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text);
+}
+
+.next-up-label {
+  flex-shrink: 0;
+  color: var(--text-dim);
+}
+
+.next-up-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ---------- Weather ---------- */
 .weather-strip {
   display: flex;
@@ -118,6 +211,62 @@
 .weather-strip-dot {
   color: var(--text-faint);
 }
+button.weather-strip {
+  width: 100%;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+.city-picker {
+  padding: 0 20px 12px;
+  font-size: 13px;
+}
+.city-picker form {
+  display: flex;
+  gap: 6px;
+}
+.city-picker input,
+.city-picker button {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+.city-picker input {
+  flex: 1;
+  min-width: 0;
+}
+.city-picker button {
+  cursor: pointer;
+}
+.city-picker p {
+  margin: 6px 0 0;
+  color: var(--text-dim);
+}
+.city-picker ul {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.city-picker li button {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  margin-bottom: 4px;
+  text-align: left;
+}
+.city-picker small {
+  color: var(--text-dim);
+}
+.city-picker .city-auto {
+  margin-top: 6px;
+}
 
 /* ---------- ON AIR status line ---------- */
 .on-air {
@@ -141,10 +290,6 @@
 
 .on-air-label {
   color: var(--text);
-}
-
-.on-air-sep {
-  color: var(--text-faint);
 }
 
 .on-air.is-idle .on-air-dot {
@@ -479,15 +624,45 @@
   overflow-y: auto;
 }
 
+.message-timeline {
+  /* So that heights inside can be a share of the chat's own height. */
+  container-type: size;
+}
+
+/* History fades as it moves up and away from the current line. */
+.chat.has-current .message-timeline {
+  mask-image: linear-gradient(to bottom, transparent, rgb(0 0 0 / 35%) 6%, #000 22%);
+}
+
 .message-list {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  /* A short history sits at the bottom, next to the input. */
+  justify-content: flex-end;
+  gap: 12px;
   width: 100%;
   max-width: 760px;
   min-height: 100%;
   margin: 0 auto;
   padding: 24px 24px 16px;
+}
+
+/* Room to scroll the oldest message clear of the fade. */
+.chat.has-current .message-list {
+  padding-top: 20cqh;
+  padding-bottom: 8px;
+}
+
+/* An error the listener may want to quote, such as "错误 600". */
+.message-notice {
+  align-self: center;
+  margin: 0;
+  padding: 6px 12px;
+  border: 1px solid var(--accent-amber);
+  border-radius: 8px;
+  color: var(--accent-amber);
+  font-size: 12px;
+  text-align: center;
 }
 
 /* Start screen: three songs to choose from. */
@@ -622,9 +797,9 @@ button.pick:focus-visible {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: 11px;
   color: var(--text-dim);
-  margin-bottom: 4px;
+  margin-bottom: 2px;
 }
 
 .message-author {
@@ -637,7 +812,7 @@ button.pick:focus-visible {
 
 .message-ts {
   font-family: var(--pixel);
-  font-size: 15px;
+  font-size: 13px;
   letter-spacing: 0.03em;
 }
 
@@ -665,59 +840,22 @@ button.pick:focus-visible {
 
 .message-body {
   margin: 0;
-  font-size: 15px;
-  line-height: 1.6;
-  color: var(--text);
-  overflow-wrap: anywhere;
-  transition:
-    font-size 600ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    color 600ms ease,
-    font-weight 600ms ease;
-}
-
-.message-speaking .message-body {
-  /* While the TTS plays, the body becomes a green chat-bubble: the old
-     per-character karaoke highlight read choppy on CJK. */
-  background: var(--accent);
-  color: #08060d;
-  font-weight: 500;
-  font-size: 17px;
-  padding: 8px 12px;
-  border-radius: 12px;
-  transition: background 200ms ease, color 200ms ease;
-}
-
-.message-done .message-body,
-.message-pending .message-body {
+  font-size: 13px;
+  line-height: 1.5;
   color: #b9b9b9;
+  overflow-wrap: anywhere;
 }
 
 .message {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: 8px;
   animation: messageIn 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
 .message-content {
   flex: 1;
   min-width: 0;
-}
-
-.message-avatar {
-  flex-shrink: 0;
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-family: var(--pixel);
-  font-size: 16px;
-  letter-spacing: 0.02em;
-  background: var(--text);
-  color: var(--bg);
-  user-select: none;
 }
 
 @keyframes messageIn {
@@ -748,24 +886,35 @@ button.pick:focus-visible {
 .message-user-chat .message-body {
   color: var(--text);
   background: var(--accent-bg);
-  border-radius: 14px;
-  padding: 8px 14px;
+  border-radius: 12px;
+  padding: 5px 11px;
 }
 
-/* ---------- Song card: shown when a new song starts ---------- */
+/* ---------- Song card: a small row in the history ---------- */
 .song-card {
-  align-self: center;
-  width: min(240px, 100%);
-  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  /* In line with the text inside the DJ's boxes. */
+  margin: 0 0 0 13px;
   animation: messageIn 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
+.song-card figcaption {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
 .song-cover {
-  display: block;
-  width: 100%;
-  aspect-ratio: 1;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
   object-fit: cover;
-  border-radius: 14px;
+  border-radius: 6px;
   background: var(--bg-elev);
 }
 
@@ -773,7 +922,7 @@ button.pick:focus-visible {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 48px;
+  font-size: 16px;
   color: var(--text-faint);
 }
 
@@ -786,21 +935,178 @@ button.pick:focus-visible {
 }
 
 .song-title {
-  margin-top: 10px;
-  font-size: 17px;
-  font-weight: 600;
   color: var(--text);
 }
 
-.song-artist {
+.song-album {
+  display: none;
+}
+
+/* ---------- The DJ's lines: one box each, large while current ---------- */
+.bubble {
+  --glide: 500ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  align-self: flex-start;
+  width: 85%;
+  /* No real limit when small, but a length, so that the current box's limit
+     can ease in and out. */
+  max-height: 300cqh;
+  overflow: hidden;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-elev);
+  animation: messageIn 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  transition:
+    width var(--glide),
+    max-height var(--glide),
+    padding var(--glide),
+    border-radius var(--glide),
+    border-color var(--glide);
+}
+
+.bubble.is-current {
+  /* Last on screen even when something was said after it, and pinned there
+     while the history is scrolled. */
+  order: 1;
+  position: sticky;
+  bottom: 8px;
+  z-index: 1;
+  width: 100%;
+  /* A long line scrolls inside, leaving some history in view. */
+  max-height: 60cqh;
+  padding: 14px 18px 16px;
+  border-radius: 20px;
+  box-shadow: 0 10px 0 var(--bg), 0 -12px 18px -4px var(--bg);
+}
+
+.bubble.is-speaking {
+  border-color: rgb(45 212 167 / 45%);
+}
+
+.bubble .message-meta {
+  flex-shrink: 0;
+  margin-bottom: 4px;
+  transition: font-size var(--glide), margin var(--glide);
+}
+
+.bubble.is-current .message-meta {
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+
+.bubble-dot {
+  width: 0;
+  height: 7px;
+  margin-right: -6px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  transition: width var(--glide), margin var(--glide);
+}
+
+.bubble.is-current .bubble-dot {
+  width: 7px;
+  margin-right: 0;
+}
+
+.bubble.is-speaking .bubble-dot {
+  background: var(--accent);
+  box-shadow: 0 0 10px var(--accent);
+  animation: pulse 0.9s ease-in-out infinite;
+}
+
+.bubble.is-speaking .message-author {
+  color: var(--accent);
+}
+
+.bubble-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* Cover on the left, what was said and the song's name beside it. The cover
+   is taken out of the flow, so the text beside it can still shrink and scroll. */
+.bubble.has-cover .bubble-body {
+  position: relative;
+  padding-left: 42px;
+  min-height: 32px;
+  transition: padding var(--glide), min-height var(--glide);
+}
+
+.bubble .song-card {
+  display: contents;
+}
+
+.bubble .song-cover {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transition:
+    width var(--glide),
+    height var(--glide),
+    border-radius var(--glide),
+    font-size var(--glide);
+}
+
+.bubble .song-card figcaption {
+  order: 1; /* under what was said */
+  flex-shrink: 0;
+  transition: font-size var(--glide);
+}
+
+.bubble.is-current.has-cover .bubble-body {
+  padding-left: 130px;
+  min-height: 112px;
+}
+
+.bubble.is-current .song-cover {
+  width: 112px;
+  height: 112px;
+  border-radius: 12px;
+  font-size: 40px;
+}
+
+.bubble.is-current .song-card figcaption {
+  margin-top: 6px;
   font-size: 14px;
+}
+
+.bubble-text {
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #b9b9b9;
+  overflow-wrap: anywhere;
+  transition:
+    font-size var(--glide),
+    line-height var(--glide),
+    color var(--glide);
+}
+
+.bubble.is-current .bubble-text {
+  font-weight: 600;
+  line-height: 1.4;
   color: var(--text-dim);
 }
 
-.song-album {
-  font-size: 12px;
-  color: var(--text-dim);
-  opacity: 0.75;
+.bubble.is-speaking .bubble-text {
+  color: #fff;
+}
+
+.bubble.is-current.bubble-short .bubble-text { font-size: 42px; }
+.bubble.is-current.bubble-medium .bubble-text { font-size: 33px; }
+.bubble.is-current.bubble-long .bubble-text { font-size: 26px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .bubble,
+  .bubble * {
+    transition: none !important;
+  }
 }
 
 /* ---------- Chat input ---------- */
@@ -927,10 +1233,24 @@ button.pick:focus-visible {
     padding-right: 14px;
   }
 
-  /* Leave room for the DJ's line above the cover. */
-  .song-card {
-    width: 180px;
+  .bubble.is-current {
+    max-height: 68cqh;
+    padding: 10px 12px 12px;
   }
+
+  .bubble.is-current.has-cover .bubble-body {
+    padding-left: 84px;
+    min-height: 72px;
+  }
+
+  .bubble.is-current .song-cover {
+    width: 72px;
+    height: 72px;
+  }
+
+  .bubble.is-current.bubble-short .bubble-text { font-size: 30px; }
+  .bubble.is-current.bubble-medium .bubble-text { font-size: 25px; }
+  .bubble.is-current.bubble-long .bubble-text { font-size: 20px; }
 
   .start-list {
     gap: 8px;
@@ -946,4 +1266,68 @@ button.pick:focus-visible {
     width: 26px;
     height: 26px;
   }
+}
+
+/* ---------- Choice card (A2UI) ---------- */
+.choice-card {
+  align-self: center;
+  width: min(440px, 100%);
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+}
+
+.choice-column {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.choice-slot {
+  display: contents;
+}
+
+/* The heading, and what became of the card. */
+.choice-column > .choice-slot > .choice-text {
+  color: var(--text-dim);
+}
+
+.choice-column > .choice-slot:first-child > .choice-text {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.choice-button {
+  font: inherit;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.choice-button:hover,
+.choice-button:focus-visible {
+  border-color: var(--text);
+}
+
+.choice-row {
+  display: flex;
+  gap: 8px;
+}
+
+.choice-input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
 }

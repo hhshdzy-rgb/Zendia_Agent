@@ -10,6 +10,7 @@ import StartPicks from '../components/StartPicks'
 import StationFooter from '../components/StationFooter'
 import { usePlayerStream } from '../hooks/usePlayerStream'
 import { positionAt } from '../lib/position'
+import type { Message } from '../types'
 import './Player.css'
 
 // A remote control: music and DJ voice both play on the computer running the
@@ -72,12 +73,30 @@ export default function Player() {
   // Nothing has played yet and the station is off.
   const notStarted = connected && paused && songId === undefined
 
+  // The line shown large: the one being replayed, or else the DJ's latest.
+  const replayed = state.replay?.started
+    ? state.messages.find((m) => m.id === state.replay?.id)
+    : undefined
+  const current = notStarted
+    ? undefined
+    : (replayed ?? state.messages.findLast((m) => m.type === 'dj_say' && m.text))
+  const replay = (message: Message) => send({ type: 'replay', id: message.id })
+
   return (
     <div className={`view-player ${lyricsShown ? 'is-lyrics' : ''}`}>
       <div className="side-head">
-        <Header />
-        <OnAirBadge speaking={state.speaking} thinking={state.thinking} />
-        <WeatherStrip weather={state.weather} />
+        <Header>
+          <OnAirBadge speaking={state.speaking} thinking={state.thinking} />
+        </Header>
+        <div className="status-row">
+          <WeatherStrip weather={state.weather} />
+        </div>
+        {songId !== undefined && state.nextSong && (
+          <p className="next-up" title={state.nextSong.title ?? undefined}>
+            <span className="next-up-label">下一首</span>
+            <span className="next-up-title">{state.nextSong.title ?? '挑选中…'}</span>
+          </p>
+        )}
       </div>
       <LyricsPanel
         key={songId ?? 'none'}
@@ -106,11 +125,14 @@ export default function Player() {
         onToggleLyrics={() => setLyricsShown((shown) => !shown)}
       />
       <StationFooter connected={connected} />
-      <div className="chat">
+      <div className={`chat ${current ? 'has-current' : ''}`}>
         <MessageTimeline
           messages={state.messages}
+          currentId={current?.id}
+          speaking={replayed !== undefined || current?.status === 'speaking'}
           sessionStartedAt={state.sessionStartedAt}
-          onReplay={(message) => send({ type: 'replay', id: message.id })}
+          onReplay={replay}
+          onAction={(action) => send({ type: 'a2ui_action', action })}
         >
           {notStarted && (
             <StartPicks picks={state.picks} onPick={(id) => send({ type: 'play_pick', id })} />

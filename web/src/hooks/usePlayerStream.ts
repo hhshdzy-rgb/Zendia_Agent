@@ -51,7 +51,13 @@ export function usePlayerStream(): PlayerStream {
     }
   }, [])
 
-  const send = useCallback((event: ClientEvent) => sendRef.current(event), [])
+  const send = useCallback((event: ClientEvent) => {
+    // The server does not say which line a replay is playing, so note it here.
+    if (event.type === 'replay') {
+      setState((prev) => ({ ...prev, replay: { id: event.id, started: false } }))
+    }
+    sendRef.current(event)
+  }, [])
   return { state, send, connected }
 }
 
@@ -69,6 +75,8 @@ function reduce(state: PlayerState, e: ServerEvent): PlayerState {
       return { ...state, language: e.language }
     case 'picks':
       return { ...state, picks: e.picks }
+    case 'next_song':
+      return { ...state, nextSong: e.next }
     case 'song':
       return {
         ...state,
@@ -97,12 +105,43 @@ function reduce(state: PlayerState, e: ServerEvent): PlayerState {
     case 'tts_state':
       // tts_state always supersedes any pending "thinking" — by the time
       // the DJ is speaking (or fully idle) the spinner should be gone.
-      return { ...state, speaking: e.state === 'speaking', thinking: false }
+      return {
+        ...state,
+        speaking: e.state === 'speaking',
+        thinking: false,
+        // A replay is over at the first silence after it began; a silence
+        // before that is the line it interrupted.
+        replay:
+          e.state === 'speaking'
+            ? state.replay && { ...state.replay, started: true }
+            : state.replay?.started
+              ? undefined
+              : state.replay,
+      }
     case 'dj_thinking':
       return { ...state, thinking: e.on }
     case 'message_new':
-      if (state.messages.some((m) => m.id === e.message.id)) return state
-      return { ...state, messages: [...state.messages, e.message] }
+      if (state.messages.some((m) => m.id === e.message.id)) {
+        // Already shown; a card may have changed while the page was away.
+        if (!e.message.a2ui) return state
+        return {
+          ...state,
+          messages: state.messages.map((m) => (m.id === e.message.id ? e.message : m)),
+        }
+      }
+      return {
+        ...state,
+        messages: [...state.messages, e.message],
+        // A new spoken line takes over from a replay.
+        replay: e.message.status === 'speaking' ? undefined : state.replay,
+      }
+    case 'message_a2ui':
+      return {
+        ...state,
+        messages: state.messages.map((m) =>
+          m.id === e.id ? { ...m, a2ui: [...(m.a2ui ?? []), ...e.messages] } : m,
+        ),
+      }
     case 'message_word':
       return {
         ...state,
@@ -117,5 +156,10 @@ function reduce(state: PlayerState, e: ServerEvent): PlayerState {
           m.id === e.id ? { ...m, status: 'done', highlightWord: undefined } : m,
         ),
       }
+    default:
+      // A newer server can send events that a cached, older page has never
+      // heard of. `satisfies never` still flags a known event left unhandled.
+      e satisfies never
+      return state
   }
 }

@@ -1,16 +1,24 @@
-import { Fragment, useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
+import ChoiceCard from './ChoiceCard'
+import DjBubble from './DjBubble'
+import GlideList from './GlideList'
 import SongCard from './SongCard'
 import { formatMessageClock } from '../lib/format'
-import type { Message } from '../types'
+import type { A2uiAction, Message } from '../types'
 
 type Props = {
   messages: Message[]
+  /** The DJ line shown large, and whether it is being spoken right now. */
+  currentId?: string
+  speaking: boolean
   /** Server's sessionStartedAt (epoch ms). Used to convert each message's
       session-relative ts into a wall-clock HH:MM stamp for display. */
   sessionStartedAt: number
   /** Re-play a DJ message's cached TTS audio. Only DJ messages with
       audioUrl render a Replay button. */
   onReplay?: (m: Message) => void
+  /** Something pressed on a card. */
+  onAction: (action: A2uiAction) => void
   /** Shown after the last message, e.g. the start button. */
   children?: ReactNode
 }
@@ -20,13 +28,17 @@ const FOLLOW_PX = 80
 
 export default function MessageTimeline({
   messages,
+  currentId,
+  speaking,
   sessionStartedAt,
   onReplay,
+  onAction,
   children,
 }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const followRef = useRef(true)
+  const lastTopRef = useRef(0)
   const lastOwnId = messages.findLast((m) => m.type === 'user_chat')?.id
 
   // Stay at the bottom as messages arrive and grow, unless the listener has
@@ -51,73 +63,70 @@ export default function MessageTimeline({
     scroller.scrollTop = scroller.scrollHeight
   }, [lastOwnId])
 
+  const followBottom = () => {
+    const scroller = scrollRef.current
+    if (scroller && followRef.current) scroller.scrollTop = scroller.scrollHeight
+  }
+
   const handleScroll = () => {
     const s = scrollRef.current
-    if (s) followRef.current = s.scrollHeight - s.scrollTop - s.clientHeight < FOLLOW_PX
+    if (!s) return
+    // Only scrolling up stops the following: content that grows by itself,
+    // like a card drawing its parts, leaves the view short of the bottom too.
+    if (s.scrollHeight - s.scrollTop - s.clientHeight < FOLLOW_PX) followRef.current = true
+    else if (s.scrollTop < lastTopRef.current) followRef.current = false
+    lastTopRef.current = s.scrollTop
   }
 
   return (
     <div ref={scrollRef} className="message-timeline" onScroll={handleScroll}>
-      <div ref={listRef} className="message-list">
+      <GlideList listRef={listRef} currentId={currentId} onSettle={followBottom}>
         {messages.map((m) => {
           // A song that started without a DJ line to go with it.
           if (!m.text && m.track) return <SongCard key={m.id} track={m.track} />
+          // Songs to choose from, when the one asked for cannot be played.
+          if (m.type === 'choices') {
+            return <ChoiceCard key={m.id} messages={m.a2ui ?? []} onAction={onAction} />
+          }
+          // Something that went wrong, with its code: not anyone speaking.
+          if (m.type === 'system') {
+            return (
+              <p key={m.id} className="message-notice" role="status">
+                {m.text}
+              </p>
+            )
+          }
 
-          const isUser = m.type === 'user_chat'
-          const author = isUser ? '你' : 'Zendia'
-          const variantClass = isUser ? 'message-user-chat' : 'message-dj-say'
+          if (m.type !== 'user_chat') {
+            return (
+              <DjBubble
+                key={m.id}
+                message={m}
+                current={m.id === currentId}
+                speaking={m.id === currentId && speaking}
+                sessionStartedAt={sessionStartedAt}
+                onReplay={onReplay}
+              />
+            )
+          }
 
           return (
-            <Fragment key={m.id}>
-              <article className={`message message-${m.status} ${variantClass}`}>
-                {!isUser && (
-                  <div className="message-avatar" aria-hidden="true">
-                    Z
-                  </div>
-                )}
-                <div className="message-content">
-                  <header className="message-meta">
-                    <span className="message-author">{author}</span>
-                    <span className="message-dot">/</span>
-                    <span className="message-ts mono">
-                      {formatMessageClock(sessionStartedAt, m.ts)}
-                    </span>
-                    {!isUser && m.audioUrl && onReplay && (
-                      <button
-                        type="button"
-                        className="message-replay pixel"
-                        onClick={() => onReplay(m)}
-                        aria-label="Replay this message"
-                        title="Replay"
-                      >
-                        <ReplayIcon />
-                        REPLAY
-                      </button>
-                    )}
-                  </header>
-                  <p className="message-body">{m.text}</p>
-                </div>
-              </article>
-              {m.track && <SongCard track={m.track} />}
-            </Fragment>
+            <article key={m.id} className={`message message-${m.status} message-user-chat`}>
+              <div className="message-content">
+                <header className="message-meta">
+                  <span className="message-author">你</span>
+                  <span className="message-dot">/</span>
+                  <span className="message-ts mono">
+                    {formatMessageClock(sessionStartedAt, m.ts)}
+                  </span>
+                </header>
+                <p className="message-body">{m.text}</p>
+              </div>
+            </article>
           )
         })}
         {children}
-      </div>
+      </GlideList>
     </div>
-  )
-}
-
-function ReplayIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      width="11"
-      height="11"
-      fill="currentColor"
-      aria-hidden="true"
-    >
-      <path d="M7 4.5v15l13-7.5z" />
-    </svg>
   )
 }
