@@ -129,6 +129,16 @@ export function startLiveDJ(hub: Hub): () => void {
     }, delayMs)
   }
 
+  // Called when a spoken line finishes. An unanswered listener message gets
+  // its reply turn right away, whether or not this turn changed songs.
+  const replyIfPending = (): boolean => {
+    if (pendingUserMessage === null) return false
+    // Ending the line cleared the "thinking…" indicator; put it back.
+    hub.emit({ type: 'dj_thinking', on: true })
+    scheduleNextTurn(0)
+    return true
+  }
+
   const unsubscribeSongEnded = hub.onSongEnded(() => {
     if (hub.getHandoffReason() === 'skip') {
       void fastSkipNow()
@@ -149,23 +159,19 @@ export function startLiveDJ(hub: Hub): () => void {
       // The current turn is past Claude/Fish/NCM and just sitting on the
       // wordCount × PER_WORD_MS wait. Fire the done callback now so the
       // turn releases and we can run the reply turn ~immediately.
-      runImmediatelyAfterTurn = true
       console.log(
         `[live] user message during speak; short-circuiting speak timer to reply faster: ${JSON.stringify(text.slice(0, 60))}`,
       )
-      const fire = activeSpeakDoneFire
-      const timer = activeSpeakDoneTimer
-      activeSpeakDoneFire = null
-      activeSpeakDoneTimer = null
-      if (timer) {
-        clearTimeout(timer)
-        timers.delete(timer)
+      if (activeSpeakDoneTimer) {
+        clearTimeout(activeSpeakDoneTimer)
+        timers.delete(activeSpeakDoneTimer)
       }
-      fire()
+      // fire() clears both refs itself. Clearing them here first would trip
+      // its "already fired" guard and leave the turn stuck in flight.
+      activeSpeakDoneFire()
       return
     }
     if (turnInFlight) {
-      runImmediatelyAfterTurn = true
       console.log(`[live] user message during turn; queued reply: ${JSON.stringify(text.slice(0, 60))}`)
       return
     }
@@ -284,6 +290,10 @@ export function startLiveDJ(hub: Hub): () => void {
     speakLine(reply, voice?.url, voice?.wordTimings, () => {
       if (!startedAtIntro) tryStartNextSong(nextSong, 'post-speech', forceSwap)
       turnInFlight = false
+      if (replyIfPending()) {
+        runImmediatelyAfterTurn = false
+        return
+      }
       if (runImmediatelyAfterTurn && !startedAtIntro) {
         runImmediatelyAfterTurn = false
         scheduleNextTurn(0)
@@ -377,6 +387,7 @@ export function startLiveDJ(hub: Hub): () => void {
       skipIntroInFlight = false
       turnInFlight = false
       runImmediatelyAfterTurn = false
+      if (replyIfPending()) return
       scheduleNextTurn(PAUSE_BETWEEN_MS)
     })
   }
