@@ -630,7 +630,7 @@ button.weather-strip {
 }
 
 /* History fades as it moves up and away from the current line. */
-.chat.has-current .message-timeline {
+.chat.has-history .message-timeline {
   mask-image: linear-gradient(to bottom, transparent, rgb(0 0 0 / 35%) 6%, #000 22%);
 }
 
@@ -648,7 +648,7 @@ button.weather-strip {
 }
 
 /* Room to scroll the oldest message clear of the fade. */
-.chat.has-current .message-list {
+.chat.has-history .message-list {
   padding-top: 20cqh;
   padding-bottom: 8px;
 }
@@ -1082,6 +1082,8 @@ button.pick:focus-visible {
   line-height: 1.5;
   color: #b9b9b9;
   overflow-wrap: anywhere;
+  /* The type is sized to fit; a bar would only flash while the box moves. */
+  scrollbar-width: none;
   transition:
     font-size var(--glide),
     line-height var(--glide),
@@ -1098,9 +1100,23 @@ button.pick:focus-visible {
   color: #fff;
 }
 
-.bubble.is-current.bubble-short .bubble-text { font-size: 42px; }
-.bubble.is-current.bubble-medium .bubble-text { font-size: 33px; }
-.bubble.is-current.bubble-long .bubble-text { font-size: 26px; }
+.bubble.is-current.bubble-short .bubble-text { font-size: var(--fit, 42px); }
+.bubble.is-current.bubble-medium .bubble-text { font-size: var(--fit, 33px); }
+.bubble.is-current.bubble-long .bubble-text { font-size: var(--fit, 26px); }
+
+/* The hidden copy that fitText measures. */
+.bubble.bubble-probe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+}
+
+.bubble-probe,
+.bubble-probe * {
+  transition: none !important;
+  animation: none !important;
+}
 
 @media (prefers-reduced-motion: reduce) {
   .bubble,
@@ -1234,7 +1250,7 @@ button.pick:focus-visible {
   }
 
   .bubble.is-current {
-    max-height: 68cqh;
+    max-height: 76cqh;
     padding: 10px 12px 12px;
   }
 
@@ -1248,9 +1264,9 @@ button.pick:focus-visible {
     height: 72px;
   }
 
-  .bubble.is-current.bubble-short .bubble-text { font-size: 30px; }
-  .bubble.is-current.bubble-medium .bubble-text { font-size: 25px; }
-  .bubble.is-current.bubble-long .bubble-text { font-size: 20px; }
+  .bubble.is-current.bubble-short .bubble-text { font-size: var(--fit, 30px); }
+  .bubble.is-current.bubble-medium .bubble-text { font-size: var(--fit, 25px); }
+  .bubble.is-current.bubble-long .bubble-text { font-size: var(--fit, 20px); }
 
   .start-list {
     gap: 8px;

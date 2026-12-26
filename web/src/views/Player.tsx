@@ -10,8 +10,12 @@ import StartPicks from '../components/StartPicks'
 import StationFooter from '../components/StationFooter'
 import { usePlayerStream } from '../hooks/usePlayerStream'
 import { positionAt } from '../lib/position'
+import { useHold } from '../lib/useHold'
 import type { Message } from '../types'
 import './Player.css'
+
+/** How long a line stays large after it has been spoken. */
+const SHRINK_AFTER_MS = 3000
 
 // A remote control: music and DJ voice both play on the computer running the
 // server. This view shows what it reports and sends it commands.
@@ -73,13 +77,15 @@ export default function Player() {
   // Nothing has played yet and the station is off.
   const notStarted = connected && paused && songId === undefined
 
-  // The line shown large: the one being replayed, or else the DJ's latest.
+  // The line shown large: the one being replayed or spoken, and for a moment
+  // after it ends.
   const replayed = state.replay?.started
     ? state.messages.find((m) => m.id === state.replay?.id)
     : undefined
-  const current = notStarted
-    ? undefined
-    : (replayed ?? state.messages.findLast((m) => m.type === 'dj_say' && m.text))
+  const latest = state.messages.findLast((m) => m.type === 'dj_say' && m.text)
+  const speakingId = replayed?.id ?? (latest?.status === 'speaking' ? latest.id : undefined)
+  const heldId = useHold(speakingId, SHRINK_AFTER_MS)
+  const currentId = notStarted ? undefined : heldId
   const replay = (message: Message) => send({ type: 'replay', id: message.id })
 
   return (
@@ -125,11 +131,11 @@ export default function Player() {
         onToggleLyrics={() => setLyricsShown((shown) => !shown)}
       />
       <StationFooter connected={connected} />
-      <div className={`chat ${current ? 'has-current' : ''}`}>
+      <div className={`chat ${!notStarted && state.messages.length > 0 ? 'has-history' : ''}`}>
         <MessageTimeline
           messages={state.messages}
-          currentId={current?.id}
-          speaking={replayed !== undefined || current?.status === 'speaking'}
+          currentId={currentId}
+          speaking={currentId !== undefined && currentId === speakingId}
           sessionStartedAt={state.sessionStartedAt}
           onReplay={replay}
           onAction={(action) => send({ type: 'a2ui_action', action })}
