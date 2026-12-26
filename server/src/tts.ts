@@ -54,6 +54,14 @@ export type SynthResult = {
   wordTimings?: WordTiming[]
 }
 
+/** File behind a `/tts/<hash>.mp3` message URL, or null if there is none. */
+export function cachedClipPath(url: string): string | null {
+  const name = /^\/tts\/([0-9a-f]{16}\.mp3)$/.exec(url)?.[1]
+  if (!name) return null
+  const file = path.join(CACHE_DIR, name)
+  return existsSync(file) ? file : null
+}
+
 export async function synthesize(text: string): Promise<SynthResult | null> {
   ensureKeyWarning()
   if (!FISH_API_KEY) return null

@@ -1,7 +1,6 @@
 import express from 'express'
 import { existsSync } from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Hub } from './hub.js'
@@ -24,18 +23,6 @@ app.get('/healthz', (_req, res) => {
 })
 app.use('/api', buildApiRouter(hub))
 
-// Serve cached TTS mp3s. Frontend uses URLs like /tts/<hash>.mp3 returned
-// from synthesize(). immutable cache header is safe — file names are
-// content-hashed, so the same URL always points at identical bytes.
-app.use(
-  '/tts',
-  express.static(path.join(SERVER_ROOT, 'cache', 'tts'), {
-    immutable: true,
-    maxAge: '7d',
-    fallthrough: false,
-  }),
-)
-
 // Production mode: if web/dist exists (i.e. `npm run build` was run from
 // the web/ folder), serve it as static + add a SPA fallback so React
 // Router URLs like /profile and /settings work on hard refresh. In dev
@@ -48,7 +35,6 @@ if (SERVE_PWA) {
   app.get('*', (req, res, next) => {
     if (
       req.path.startsWith('/api') ||
-      req.path.startsWith('/tts') ||
       req.path === '/healthz'
     ) {
       return next()
@@ -73,28 +59,24 @@ async function refreshWeather() {
 void refreshWeather()
 const weatherTimer = setInterval(() => void refreshWeather(), WEATHER_REFRESH_MS)
 
-const shutdown = () => {
+let shuttingDown = false
+const shutdown = async () => {
+  if (shuttingDown) return
+  shuttingDown = true
   console.log('[zendia] shutting down')
   clearInterval(weatherTimer)
-  stopDj()
-  server.close(() => process.exit(0))
+  // Music plays in a separate process, so it has to be told to stop.
+  await stopDj()
+  process.exit(0)
 }
 process.on('SIGINT', shutdown)
 process.on('SIGTERM', shutdown)
+// Sent on Windows when the terminal window is closed.
+process.on('SIGHUP', shutdown)
 
-// Bind to 0.0.0.0 so LAN devices can reach the player at the host's IP.
-// Prints localhost + every non-internal IPv4 it finds so the user knows
-// which URL to open from a phone / iPad on the same network.
-server.listen(PORT, '0.0.0.0', () => {
+// Loopback only: whoever can reach this port controls the computer's speakers.
+server.listen(PORT, '127.0.0.1', () => {
   console.log(`[zendia] WS /stream attached, DJ mode = ${DJ_MODE}`)
   console.log(`[zendia] PWA serve: ${SERVE_PWA ? 'on (web/dist found)' : 'off (api-only — run Vite for the PWA)'}`)
-  console.log(`[zendia] listening on:`)
-  console.log(`           http://localhost:${PORT}`)
-  for (const ifaces of Object.values(os.networkInterfaces())) {
-    for (const iface of ifaces ?? []) {
-      if (iface.family === 'IPv4' && !iface.internal) {
-        console.log(`           http://${iface.address}:${PORT}`)
-      }
-    }
-  }
+  console.log(`[zendia] open http://localhost:${PORT} on this computer`)
 })

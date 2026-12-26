@@ -1,9 +1,11 @@
-import type { ClientEvent, Message, Song, WeatherSnapshot } from '../types'
+import type { ClientEvent, Lyrics, Message, PlayerStatus, Song, WeatherSnapshot } from '../types'
 
 export type ServerEvent =
   | { type: 'hello'; sessionStartedAt: number; weather?: WeatherSnapshot }
   | { type: 'song'; song: Song }
-  | { type: 'song_progress'; positionSec: number }
+  | { type: 'lyrics'; lyrics: Lyrics }
+  | { type: 'song_progress'; positionSec: number; durationSec: number }
+  | { type: 'player'; player: PlayerStatus }
   | { type: 'tts_state'; state: 'speaking' | 'idle' }
   | { type: 'dj_thinking'; on: boolean }
   | { type: 'message_new'; message: Message }
@@ -50,7 +52,6 @@ export function createMockStream(): EventStream {
     title: 'Monday Night Exhale',
     artist: 'SoundHelix',
     album: 'Demo',
-    streamUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3',
     durationSec: 0,
     positionSec: 0,
   }

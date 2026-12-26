@@ -3,8 +3,19 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { WebSocket } from 'ws'
 import { messagesRepo } from './db.js'
-import { setSongLiked } from './ncm.js'
-import type { ClientEvent, Message, ServerEvent, Song, WeatherSnapshot } from './types.js'
+import { isSongId, setSongLiked } from './ncm.js'
+import type {
+  ClientEvent,
+  Lyrics,
+  Message,
+  PlayerStatus,
+  ServerEvent,
+  Song,
+  WeatherSnapshot,
+} from './types.js'
+
+// Playback requests from the web page, carried out by the DJ loop.
+export type Control = Extract<ClientEvent, { type: 'set_playing' | 'set_volume' | 'replay' }>
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const SERVER_ROOT = path.resolve(__dirname, '..')
@@ -20,23 +31,24 @@ const HISTORY_LIMIT = 20
 export class Hub {
   readonly sessionStartedAt = Date.now()
   private song: Song | null = null
+  private lyrics: Lyrics | null = null
   private speaking = false
+  private player: PlayerStatus = { playing: false, volume: 1 }
   private messages: Message[] = []
   private clients = new Set<WebSocket>()
-  // True when a client reports that the current song should hand off, either
-  // because it ended naturally or because the user skipped it.
-  private currentSongEnded = false
+  // Why the current song should hand off: it finished, or was skipped.
   private handoffReason: 'ended' | 'skip' | null = null
   private thinking = false
   private weather: WeatherSnapshot | null = null
   private songEndedListeners = new Set<() => void>()
   private userMessageListeners = new Set<(text: string) => void>()
+  private controlListeners = new Set<(control: Control) => void>()
   // Trim absurdly long inputs so a single user can't blow up token budget
   // or the prompt size in one go.
   private static readonly MAX_USER_MESSAGE_CHARS = 1000
 
-  isCurrentSongEnded(): boolean {
-    return this.currentSongEnded
+  findMessage(id: string): Message | undefined {
+    return this.messages.find((m) => m.id === id)
   }
 
   getHandoffReason(): 'ended' | 'skip' | null {
@@ -50,6 +62,19 @@ export class Hub {
     }
   }
 
+  onControl(fn: (control: Control) => void): () => void {
+    this.controlListeners.add(fn)
+    return () => {
+      this.controlListeners.delete(fn)
+    }
+  }
+
+  // The current song is over (finished, or the listener wants another).
+  requestHandoff(reason: 'ended' | 'skip'): void {
+    this.handoffReason = reason
+    this.songEndedListeners.forEach((fn) => fn())
+  }
+
   // Subscribers (live loop, mainly) get notified after the user message
   // has been persisted + broadcast, so they can react with a Claude turn.
   onUserMessage(fn: (text: string) => void): () => void {
@@ -61,14 +86,19 @@ export class Hub {
 
   handleClientEvent(event: ClientEvent): void {
     switch (event.type) {
-      case 'song_ended':
+      case 'set_playing':
+      case 'replay':
+        this.controlListeners.forEach((fn) => fn(event))
+        return
+      case 'set_volume':
+        if (!Number.isFinite(event.volume)) return
+        this.controlListeners.forEach((fn) => fn(event))
+        return
       case 'skip_song':
         // Match against current song id when the client provides one; this
         // guards against stale events after the server has already swapped.
         if (event.id !== undefined && event.id !== this.song?.id) return
-        this.currentSongEnded = true
-        this.handoffReason = event.type === 'skip_song' ? 'skip' : 'ended'
-        this.songEndedListeners.forEach((fn) => fn())
+        this.requestHandoff('skip')
         return
       case 'user_message': {
         const text = event.text?.trim()
@@ -96,7 +126,7 @@ export class Hub {
       }
       case 'like_song': {
         const { songId, liked } = event
-        if (!songId || !Number.isFinite(songId)) return
+        if (!isSongId(songId)) return
         // Fire-and-forget: write the local "learned" record first (cheap,
         // synchronous) so model context catches it next turn even if the
         // NCM API is slow / fails. Then call NCM.
@@ -104,13 +134,7 @@ export class Hub {
           this.appendLearnedLike(this.song.title, this.song.artist)
         }
         setSongLiked(songId, liked)
-          .then((res) => {
-            if (!res.ok) {
-              console.warn(`[hub] NCM like(${songId}, ${liked}) returned non-200`)
-            } else {
-              console.log(`[hub] NCM like(${songId}, ${liked}) ok`)
-            }
-          })
+          .then(() => console.log(`[hub] NCM like(${songId}, ${liked}) ok`))
           .catch((err) => {
             console.warn(`[hub] NCM like threw:`, (err as Error).message)
           })
@@ -118,7 +142,7 @@ export class Hub {
       }
       case 'dislike_song': {
         const { songId, title, artist } = event
-        if (!songId || !Number.isFinite(songId)) return
+        if (!isSongId(songId)) return
         // Persist as a strong negative signal in the user corpus so the
         // model stops recommending it. Resolve title/artist from current
         // song if the client didn't include them.
@@ -132,11 +156,7 @@ export class Hub {
         // Trigger a fast skip if it's the currently-playing track. Same
         // path the Skip button uses, so the live loop does the right thing
         // (fastSkipNow → speakSkipIntro).
-        if (this.song?.id === songId) {
-          this.currentSongEnded = true
-          this.handoffReason = 'skip'
-          this.songEndedListeners.forEach((fn) => fn())
-        }
+        if (this.song?.id === songId) this.requestHandoff('skip')
         return
       }
       case 'ping':
@@ -144,7 +164,7 @@ export class Hub {
     }
   }
 
-  private appendDislike(songId: number, title: string, artist: string): void {
+  private appendDislike(songId: string, title: string, artist: string): void {
     try {
       const dir = path.dirname(DISLIKED_PATH)
       if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
@@ -189,10 +209,17 @@ export class Hub {
     }
   }
 
-  snapshot(): { sessionStartedAt: number; song: Song | null; speaking: boolean; messages: Message[] } {
+  snapshot(): {
+    sessionStartedAt: number
+    song: Song | null
+    player: PlayerStatus
+    speaking: boolean
+    messages: Message[]
+  } {
     return {
       sessionStartedAt: this.sessionStartedAt,
       song: this.song,
+      player: this.player,
       speaking: this.speaking,
       messages: this.messages,
     }
@@ -220,6 +247,8 @@ export class Hub {
       ...(this.weather ? { weather: this.weather } : {}),
     })
     if (this.song) send({ type: 'song', song: this.song })
+    if (this.lyrics) send({ type: 'lyrics', lyrics: this.lyrics })
+    send({ type: 'player', player: this.player })
     for (const message of this.messages) {
       send({ type: 'message_new', message })
     }
@@ -231,11 +260,20 @@ export class Hub {
     switch (event.type) {
       case 'song':
         this.song = event.song
-        this.currentSongEnded = false
         this.handoffReason = null
+        if (this.lyrics?.songId !== event.song.id) this.lyrics = null
+        return
+      case 'lyrics':
+        this.lyrics = event.lyrics
         return
       case 'song_progress':
-        if (this.song) this.song = { ...this.song, positionSec: event.positionSec }
+        if (this.song) {
+          const { positionSec, durationSec } = event
+          this.song = { ...this.song, positionSec, durationSec }
+        }
+        return
+      case 'player':
+        this.player = event.player
         return
       case 'tts_state':
         this.speaking = event.state === 'speaking'

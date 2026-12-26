@@ -6,7 +6,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { getMyLikedPlaylistSongs } from '../ncm.js'
+import { getLikedPlaylist, getPlaylistSongs } from '../ncm.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const SERVER_ROOT = path.resolve(__dirname, '..', '..')
@@ -19,9 +19,10 @@ function formatSongLine(song: { name: string; artists: string[]; album: string }
   return `- ${song.name} - ${artists}${album}`
 }
 
-console.log('[ncm:likes] reading current NCM account and liked playlist...')
+console.log('[ncm:likes] reading the liked playlist through ncm-cli...')
 
-const { user, playlist, songs } = await getMyLikedPlaylistSongs()
+const playlist = await getLikedPlaylist()
+const songs = await getPlaylistSongs(playlist.id)
 mkdirSync(USER_DIR, { recursive: true })
 
 const generatedAt = new Date().toISOString()
@@ -32,10 +33,7 @@ const body = [
   'Zendia reads it as listening taste context.',
   '',
   `- generated_at: ${generatedAt}`,
-  `- user_id: ${user.userId}`,
-  ...(user.nickname ? [`- nickname: ${user.nickname}`] : []),
   `- playlist: ${playlist.name}`,
-  `- playlist_id: ${playlist.id}`,
   `- song_count: ${songs.length}`,
   '',
   '## Songs',

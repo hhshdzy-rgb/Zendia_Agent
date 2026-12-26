@@ -150,7 +150,7 @@ type Row = {
   status: 'pending' | 'speaking' | 'done' | 'failed'
   highlight_word: number | null
   audio_url: string | null
-  song_id: number | null
+  song_id: string | null
   word_timings_json: string | null
 }
 
@@ -212,11 +212,11 @@ export const messagesRepo = {
   },
   // Returns the most recent N songs the DJ has played, newest first.
   // Used as a "do not repeat" list injected into the prompt every turn.
-  recentSongs(limit: number): Array<{ text: string; songId: number | null; createdAt: number }> {
+  recentSongs(limit: number): Array<{ text: string; songId: string | null; createdAt: number }> {
     const rows = stmts.recentSongs.all({ limit }) as Array<{
       id: string
       text: string
-      song_id: number | null
+      song_id: string | null
       created_at: number
     }>
     return rows.map((r) => ({ text: r.text, songId: r.song_id, createdAt: r.created_at }))

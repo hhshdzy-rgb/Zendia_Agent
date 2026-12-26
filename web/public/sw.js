@@ -1,9 +1,8 @@
 /* Zendia service worker — app-shell cache + stale-while-revalidate for static assets.
    API + WS endpoints bypass the SW so live data is never served from cache.
-   Audio prefetching is the audio element's preload="auto" + browser HTTP cache;
-   the architecture's "10s prefetch" buffer is the server's responsibility. */
+   Audio plays on the server's computer, so none of it passes through here. */
 
-const CACHE = 'zendia-shell-v1'
+const CACHE = 'zendia-shell-v3'
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg']
 
 self.addEventListener('install', (event) => {

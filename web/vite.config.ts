@@ -9,16 +9,12 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': {
-        target: `http://localhost:${SERVER_PORT}`,
+        target: `http://127.0.0.1:${SERVER_PORT}`,
         changeOrigin: true,
       },
       '/stream': {
-        target: `ws://localhost:${SERVER_PORT}`,
+        target: `ws://127.0.0.1:${SERVER_PORT}`,
         ws: true,
-        changeOrigin: true,
-      },
-      '/tts': {
-        target: `http://localhost:${SERVER_PORT}`,
         changeOrigin: true,
       },
     },

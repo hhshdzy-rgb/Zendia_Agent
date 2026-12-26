@@ -5,6 +5,24 @@
   min-height: 100svh;
 }
 
+/* The player fills the window and scrolls inside its own panes; the other
+   pages stay a narrow column. */
+.app-shell.is-player {
+  height: 100svh;
+  min-height: 0;
+}
+
+.app-shell:not(.is-player) {
+  width: 100%;
+  max-width: 480px;
+  margin: 0 auto;
+}
+
+.is-player .app-main {
+  overflow: hidden;
+  min-height: 0;
+}
+
 .app-main {
   flex: 1;
   overflow-y: auto;

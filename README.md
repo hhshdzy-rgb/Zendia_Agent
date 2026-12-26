@@ -18,9 +18,10 @@ between songs like a lightweight DJ.
 Zendia is split into two apps:
 
 - `server/`: Node.js control plane, Express API, WebSocket stream, SQLite state,
-  Claude subprocess adapter, NCM music lookup, and Fish Audio TTS cache.
-- `web/`: Vite + React PWA, mobile-first player UI, live message timeline,
-  music playback, TTS playback, and waveform visualizers.
+  Claude subprocess adapter, NetEase music lookup, and Fish Audio TTS cache. It
+  also plays the music and the DJ voice on the computer it runs on.
+- `web/`: Vite + React PWA that acts as the remote control: now playing, live
+  message timeline, play / skip / volume / like, and chat.
 
 Runtime flow:
 
@@ -28,9 +29,23 @@ Runtime flow:
 context fragments -> Claude DJ contract -> { say, play[], reason, segue }
   -> persist message
   -> synthesize DJ voice
-  -> resolve music URL
+  -> search NetEase through ncm-cli
+  -> play music (ncm-cli + mpv) and DJ voice (mpv) on this computer
   -> stream message/song events to PWA over WebSocket
 ```
+
+## Music setup
+
+Zendia plays music with the official NetEase command line tool, so it needs:
+
+1. [mpv](https://mpv.io) on your `PATH`
+   (`winget install shinchiro.mpv`, or `brew install mpv`).
+2. `npm install -g @music163/ncm-cli`
+3. An app id and private key from the NetEase open platform, entered with
+   `ncm-cli configure`, then `ncm-cli login`.
+
+Check it with `cd server && npm run ncm:smoke`. To give the DJ your liked songs
+as taste context, run `npm run ncm:likes`.
 
 ## Development
 
@@ -58,55 +73,25 @@ Defaults:
 If port `8910` is busy, start the server with `PORT=xxxx npm run dev` and keep
 the Vite proxy setting aligned.
 
-## Production / LAN deployment (Mac mini, home network)
+## Production (one process)
 
-Single Node process serves both the PWA and the API/WS, on one port.
-Other devices on the same WiFi can play from any browser.
-
-### One-time setup on the Mac
-
-```bash
-brew install node                         # if Node 22+ isn't installed
-npm install -g @anthropic-ai/claude-code  # claude CLI; log in once
-git clone <your repo url> Zendia
-cd Zendia
-npm run install:all                       # installs server + web deps
-cp server/.env.example server/.env
-# Edit server/.env — fill in NCM_COOKIE, FISH_API_KEY,
-# FISH_VOICE_ID_ZH / _EN, FISH_MODEL_ZH / _EN.
-```
-
-### Build + run
+A single Node process serves both the PWA and the API/WS on one port. It listens
+on `127.0.0.1` only: the page controls this computer's speakers, so other
+devices cannot reach it.
 
 ```bash
-npm run build      # builds web → web/dist
-npm start          # starts the Node server, which auto-serves dist
+npm run install:all
+cp server/.env.example server/.env   # then fill in FISH_API_KEY, FISH_VOICE_ID
+npm run build                        # builds web → web/dist
+npm start                            # open http://localhost:8910
 ```
 
-Boot log prints every URL the server is reachable on:
+Press play to start the station. Closing the page does not stop the music;
+stopping the server does. After pulling new code, run `npm run install:all` and
+`npm run build`, then restart the server.
 
-```
-[zendia] PWA serve: on (web/dist found)
-[zendia] listening on:
-           http://localhost:8910
-           http://192.168.1.42:8910
-```
-
-Open the LAN URL on your phone or iPad (same WiFi). PWA install works
-from Safari → Share → Add to Home Screen.
-
-### After code updates
-
-```bash
-git pull
-npm run install:all   # only re-runs npm install if package.json changed
-npm run build
-# Ctrl+C the server, then:
-npm start
-```
-
-Auto-start on Mac boot (so you don't have to keep a terminal open) is a
-follow-up step using `launchd`; not yet scripted here.
+Using `ncm-cli` for something else while Zendia runs will take over its
+playback.
 
 ## LLM provider
 
@@ -174,8 +159,8 @@ Copy `server/.env.example` to `server/.env` and fill in local secrets:
   `ZENDIA_LLM=openai`.
 - `WEATHER_LAT` / `WEATHER_LON` / `WEATHER_PLACE`: optional Open-Meteo
   coordinates for the DJ weather line.
-- `NCM_COOKIE`: optional but recommended for NetEase Cloud Music tracks that
-  require login.
+- `NCM_CLI_PATH`: optional path to ncm-cli's `dist/index.js` if it is not found.
+- `ZENDIA_MPV`: optional path to the mpv used for the DJ voice.
 - `FISH_API_KEY`: required for DJ voice synthesis.
 - `FISH_VOICE_ID`: optional custom Fish Audio voice reference.
 - `FISH_MODEL`: optional Fish Audio model id.

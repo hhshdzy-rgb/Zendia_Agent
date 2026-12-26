@@ -1,10 +1,12 @@
 import { runLlm } from '../llm.js'
 import { buildContext } from '../context.js'
 import { buildDjDirective, parseDjReply, type DjReply } from '../dj-contract.js'
-import type { Hub } from '../hub.js'
-import { getSongUrl, searchSong } from '../ncm.js'
-import { synthesize } from '../tts.js'
-import type { Song, WordTiming } from '../types.js'
+import type { Control, Hub } from '../hub.js'
+import { getLyrics, NcmError, searchSong, type NcmSong } from '../ncm.js'
+import { Player } from '../player.js'
+import { cachedClipPath, synthesize, type SynthResult } from '../tts.js'
+import type { Song } from '../types.js'
+import { playVoice, type VoiceClip } from '../voice.js'
 import { getWeather } from '../weather.js'
 import { messagesRepo } from '../db.js'
 
@@ -12,17 +14,19 @@ import { messagesRepo } from '../db.js'
 // 1. build context + directive
 // 2. call Claude and parse { say, play, reason, segue }
 // 3. resolve the next song and synthesize DJ voice
-// 4. emit song/message events over the hub
+// 4. play both on this computer and mirror song/message events over the hub
 //
 // Important handoff rule: when a song has ended and Claude selects the next
-// track, emit the new song as soon as the intro segment begins. The DJ voice
-// then rides over the new track's intro instead of leaving a long silence.
+// track, start it as soon as the intro segment begins. The DJ voice then
+// rides over the new track's intro instead of leaving a long silence.
 
 const PER_WORD_MS = 240
 const PAUSE_BETWEEN_MS = Number(process.env.ZENDIA_DJ_PAUSE_MS ?? 180_000)
 const MIN_TURN_MS = Number(process.env.ZENDIA_DJ_MIN_TURN_MS ?? 8000)
+// Wait before trying again when a turn ends with nothing to play.
+const RETRY_MS = 30_000
+const MAX_PLAYBACK_FAILURES = 3
 const CLAUDE_TIMEOUT_MS = 30_000
-const MIN_SONG_INTERVAL_MS = Number(process.env.ZENDIA_SONG_INTERVAL_MS ?? 180_000)
 const FAST_SKIP_QUERIES = (
   process.env.ZENDIA_FAST_SKIP_QUERIES ?? 'Jay Chou Qing Tian|Eason Chan Ten Years|Bread If'
 )
@@ -30,21 +34,16 @@ const FAST_SKIP_QUERIES = (
   .map((q) => q.trim())
   .filter(Boolean)
 
-// Shown for the ~10s between server boot and the first Claude-resolved
-// song. We keep a streamUrl so the play button is functional (also lets
-// the audio context unlock on first user gesture) but the title /
-// subtitle reads as a clear "system idle" state rather than pretending
-// to be a real catalog entry.
+// Shown until the listener presses play and the first pick starts.
 const FALLBACK_SONG: Song = {
   title: 'Start',
   artist: 'Zendia',
   album: 'Demo',
-  streamUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3',
   durationSec: 0,
   positionSec: 0,
 }
 
-async function synthesizeSafely(text: string): ReturnType<typeof synthesize> {
+async function synthesizeSafely(text: string): Promise<SynthResult | null> {
   try {
     return await synthesize(text)
   } catch (err) {
@@ -53,50 +52,37 @@ async function synthesizeSafely(text: string): ReturnType<typeof synthesize> {
   }
 }
 
-async function resolvePlayQueue(queries: string[], excludeIds = new Set<number>()): Promise<Song | null> {
+/** First playable hit across the queries. Throws only for errors that will not fix themselves. */
+async function resolvePlayQueue(
+  queries: string[],
+  excludeId: string | undefined,
+): Promise<NcmSong | null> {
   for (const query of queries) {
     if (!query.trim()) continue
     let hits
     try {
       hits = await searchSong(query, 5)
     } catch (err) {
+      if (err instanceof NcmError && err.fatal) throw err
       console.warn(`[live] ncm search threw for "${query}":`, (err as Error).message)
       continue
     }
-
-    for (const hit of hits) {
-      if (excludeIds.has(hit.id)) continue
-      let url
-      try {
-        url = await getSongUrl(hit.id)
-      } catch (err) {
-        console.warn(`[live] ncm song_url threw for ${hit.id}:`, (err as Error).message)
-        continue
-      }
-      if (!url) continue
-      return {
-        id: hit.id,
-        title: hit.name,
-        artist: hit.artists.join(', '),
-        album: hit.album,
-        streamUrl: url.url,
-        durationSec: 0,
-        positionSec: 0,
-        ...(hit.artworkUrl && { artworkUrl: hit.artworkUrl }),
-      }
-    }
+    const hit = hits.find((h) => h.id !== excludeId)
+    if (hit) return hit
   }
   return null
 }
 
-export function startLiveDJ(hub: Hub): () => void {
+export function startLiveDJ(hub: Hub): () => Promise<void> {
   let stopped = false
-  let lastSongId: number | undefined
-  let lastSongChangeAt = 0
+  // Whether the listener wants the station on. Nothing plays until they ask.
+  let wanting = false
+  let errorMessage: string | undefined
+  let playbackFailures = 0
+  let lastSongId: string | undefined
   let currentSong: { title: string; artist: string } | null = null
   let turnInFlight = false
   let runImmediatelyAfterTurn = false
-  let skipIntroInFlight = false
   let fastSkipInFlight = false
   let fastSkipCursor = 0
   // Latest unanswered user chat. Set by onUserMessage; consumed by the next
@@ -105,29 +91,70 @@ export function startLiveDJ(hub: Hub): () => void {
   // most recent — earlier ones still appear in the timeline but only the
   // last gets a dedicated DJ reply.
   let pendingUserMessage: string | null = null
-  // Handle to the speak-done timer of the *current* in-flight turn, so a
-  // user message can short-circuit the wordCount×220ms wait and get a
-  // reply within ~7s instead of 30s. Both fields cleared once fired.
-  let activeSpeakDoneTimer: ReturnType<typeof setTimeout> | null = null
-  let activeSpeakDoneFire: (() => void) | null = null
+  // Ends the line being spoken right now (live or replayed), if any.
+  let endSpeech: (() => void) | null = null
   let nextTurnTimer: ReturnType<typeof setTimeout> | null = null
-  const timers = new Set<ReturnType<typeof setTimeout>>()
 
-  const later = (ms: number, fn: () => void) => {
-    const t = setTimeout(() => {
-      timers.delete(t)
-      if (!stopped) fn()
-    }, ms)
-    timers.add(t)
+  const publishPlayer = () => {
+    hub.emit({
+      type: 'player',
+      player: {
+        playing: wanting,
+        volume: player.volume,
+        ...(errorMessage && { error: errorMessage }),
+      },
+    })
+  }
+
+  const clearNextTurn = () => {
+    if (nextTurnTimer) clearTimeout(nextTurnTimer)
+    nextTurnTimer = null
   }
 
   const scheduleNextTurn = (delayMs: number) => {
-    if (nextTurnTimer) clearTimeout(nextTurnTimer)
+    clearNextTurn()
     nextTurnTimer = setTimeout(() => {
       nextTurnTimer = null
-      if (!stopped) generateTurn()
+      if (!stopped) void generateTurn()
     }, delayMs)
   }
+
+  // Stop broadcasting until the listener presses play again.
+  const halt = (message: string) => {
+    console.warn(`[live] halted: ${message}`)
+    errorMessage = message
+    wanting = false
+    clearNextTurn()
+    publishPlayer()
+  }
+
+  const player = new Player({
+    onProgress: (positionSec, durationSec) => {
+      playbackFailures = 0
+      if (errorMessage) {
+        errorMessage = undefined
+        publishPlayer()
+      }
+      hub.emit({ type: 'song_progress', positionSec, durationSec })
+    },
+    onChange: () => {
+      // A loaded track that is not playing means it was paused.
+      if (player.hasTrack && !player.playing) wanting = false
+      publishPlayer()
+    },
+    onEnded: () => hub.requestHandoff('ended'),
+    onError: (error) => {
+      playbackFailures++
+      if (error.fatal || playbackFailures >= MAX_PLAYBACK_FAILURES) {
+        halt(error.message)
+        return
+      }
+      console.warn(`[live] playback error: ${error.message}`)
+      errorMessage = error.message
+      publishPlayer()
+      if (wanting && !turnInFlight) scheduleNextTurn(RETRY_MS)
+    },
+  })
 
   // Called when a spoken line finishes. An unanswered listener message gets
   // its reply turn right away, whether or not this turn changed songs.
@@ -139,6 +166,20 @@ export function startLiveDJ(hub: Hub): () => void {
     return true
   }
 
+  // Release the turn and decide when the next one runs.
+  const finishTurn = (turnStart: number) => {
+    turnInFlight = false
+    const songEndedMeanwhile = runImmediatelyAfterTurn
+    runImmediatelyAfterTurn = false
+    if (replyIfPending()) return
+    if (!wanting) return
+    if (!player.hasTrack) {
+      scheduleNextTurn(songEndedMeanwhile ? 0 : RETRY_MS)
+      return
+    }
+    scheduleNextTurn(Math.max(PAUSE_BETWEEN_MS, MIN_TURN_MS - (Date.now() - turnStart)))
+  }
+
   const unsubscribeSongEnded = hub.onSongEnded(() => {
     if (hub.getHandoffReason() === 'skip') {
       void fastSkipNow()
@@ -146,43 +187,61 @@ export function startLiveDJ(hub: Hub): () => void {
     }
     if (turnInFlight) {
       runImmediatelyAfterTurn = true
-      console.log('[live] handoff requested while turn is in flight; queued next turn')
+      console.log('[live] song ended while turn is in flight; queued next turn')
       return
     }
-    console.log('[live] client requested song handoff; triggering next turn now')
-    scheduleNextTurn(0)
+    if (wanting) scheduleNextTurn(0)
   })
 
   const unsubscribeUserMessage = hub.onUserMessage((text) => {
     pendingUserMessage = text
-    if (turnInFlight && activeSpeakDoneFire) {
-      // The current turn is past Claude/Fish/NCM and just sitting on the
-      // wordCount × PER_WORD_MS wait. Fire the done callback now so the
-      // turn releases and we can run the reply turn ~immediately.
-      console.log(
-        `[live] user message during speak; short-circuiting speak timer to reply faster: ${JSON.stringify(text.slice(0, 60))}`,
-      )
-      if (activeSpeakDoneTimer) {
-        clearTimeout(activeSpeakDoneTimer)
-        timers.delete(activeSpeakDoneTimer)
-      }
-      // fire() clears both refs itself. Clearing them here first would trip
-      // its "already fired" guard and leave the turn stuck in flight.
-      activeSpeakDoneFire()
-      return
-    }
-    if (turnInFlight) {
-      console.log(`[live] user message during turn; queued reply: ${JSON.stringify(text.slice(0, 60))}`)
-      return
-    }
-    console.log(`[live] user message; triggering reply turn: ${JSON.stringify(text.slice(0, 60))}`)
-    scheduleNextTurn(0)
+    console.log(`[live] user message: ${JSON.stringify(text.slice(0, 60))}`)
+    // Cut the current line so the reply is not kept waiting.
+    endSpeech?.()
+    if (!turnInFlight) scheduleNextTurn(0)
   })
 
-  hub.emit({ type: 'song', song: FALLBACK_SONG })
+  const unsubscribeControl = hub.onControl((control) => handleControl(control))
+
+  function handleControl(control: Control) {
+    switch (control.type) {
+      case 'set_volume':
+        void player.setVolume(control.volume)
+        return
+      case 'replay': {
+        const message = hub.findMessage(control.id)
+        const file = message?.audioUrl ? cachedClipPath(message.audioUrl) : null
+        if (file) replayClip(file)
+        return
+      }
+      case 'set_playing': {
+        if (!control.playing) {
+          wanting = false
+          clearNextTurn()
+          endSpeech?.()
+          void player.pause()
+          publishPlayer()
+          return
+        }
+        if (wanting) return
+        wanting = true
+        errorMessage = undefined
+        playbackFailures = 0
+        publishPlayer()
+        if (player.hasTrack) {
+          void player.resume()
+          if (!turnInFlight) scheduleNextTurn(PAUSE_BETWEEN_MS)
+        } else if (!turnInFlight) {
+          scheduleNextTurn(0)
+        }
+        return
+      }
+    }
+  }
 
   const generateTurn = async () => {
     if (stopped || turnInFlight) return
+    if (!wanting && pendingUserMessage === null) return
     turnInFlight = true
     const turnStart = Date.now()
 
@@ -191,14 +250,12 @@ export function startLiveDJ(hub: Hub): () => void {
     const userMessage = pendingUserMessage
     pendingUserMessage = null
 
-    const songEnded = hub.isCurrentSongEnded()
     const handoffReason = hub.getHandoffReason()
-    const isFirstSong = lastSongChangeAt === 0
     const mode: 'intro' | 'mid-song' | 'reply' = userMessage
       ? 'reply'
-      : songEnded || isFirstSong
-        ? 'intro'
-        : 'mid-song'
+      : player.hasTrack
+        ? 'mid-song'
+        : 'intro'
 
     // Weather goes into context every turn so the model can use it as a
     // silent signal for song selection (per user/mood-rules.md). The
@@ -254,67 +311,57 @@ export function startLiveDJ(hub: Hub): () => void {
       // If this was a reply turn (user message in flight), drop the
       // "thinking…" indicator so the UI doesn't hang on it.
       if (mode === 'reply') hub.emit({ type: 'dj_thinking', on: false })
-      scheduleNextTurn(MIN_TURN_MS)
+      if (!replyIfPending() && wanting) scheduleNextTurn(MIN_TURN_MS)
       return
     }
 
-    const forceNewSong = handoffReason === 'skip' || mode === 'intro'
     const playQueries =
-      forceNewSong && reply.play.length === 0
-        ? ['Jay Chou Qing Tian', 'Eason Chan Ten Years', 'Bread If']
-        : reply.play
+      mode === 'intro' && reply.play.length === 0 ? FAST_SKIP_QUERIES : reply.play
 
     const [nextSong, voice] = await Promise.all([
-      playQueries.length > 0
-        ? resolvePlayQueue(playQueries, lastSongId !== undefined ? new Set([lastSongId]) : new Set())
-        : Promise.resolve(null),
+      resolvePlayQueue(playQueries, lastSongId).catch((err: NcmError) => {
+        halt(err.message)
+        return null
+      }),
       synthesizeSafely(reply.say),
     ])
+    if (stopped) return
 
-    if (playQueries.length > 0) {
-      if (nextSong) {
-        console.log(`[live] resolved -> ${nextSong.title} - ${nextSong.artist}`)
-      } else {
-        console.warn(`[live] could not resolve any of: ${JSON.stringify(playQueries)}`)
-      }
+    if (playQueries.length > 0 && !nextSong) {
+      console.warn(`[live] could not resolve any of: ${JSON.stringify(playQueries)}`)
     }
     if (voice) {
       console.log(`[live] tts ${voice.cached ? 'cached' : 'fresh'} ${voice.bytes}B -> ${voice.url}`)
     }
 
-    // In reply mode, the listener explicitly asked — bypass cooldown +
-    // song-still-playing gates so their request lands immediately.
-    const forceSwap = mode === 'reply' && !!nextSong
-    const startedAtIntro = tryStartNextSong(nextSong, mode === 'reply' ? 'reply' : 'intro', forceSwap)
-
-    speakLine(reply, voice?.url, voice?.wordTimings, () => {
-      if (!startedAtIntro) tryStartNextSong(nextSong, 'post-speech', forceSwap)
+    // Paused while this was being prepared: stay quiet unless they asked.
+    if (!wanting && mode !== 'reply') {
       turnInFlight = false
-      if (replyIfPending()) {
-        runImmediatelyAfterTurn = false
-        return
-      }
-      if (runImmediatelyAfterTurn && !startedAtIntro) {
-        runImmediatelyAfterTurn = false
-        scheduleNextTurn(0)
-        return
-      }
-      runImmediatelyAfterTurn = false
-      const elapsed = Date.now() - turnStart
-      const wait = Math.max(PAUSE_BETWEEN_MS, MIN_TURN_MS - elapsed)
-      scheduleNextTurn(wait)
+      replyIfPending()
+      return
+    }
+
+    // In reply mode, the listener explicitly asked — swap even mid-song.
+    const forceSwap = mode === 'reply'
+    const startedAtIntro = tryStartNextSong(nextSong, forceSwap)
+
+    speakLine(reply, voice, () => {
+      if (!startedAtIntro) tryStartNextSong(nextSong, forceSwap)
+      finishTurn(turnStart)
     })
   }
 
   async function fastSkipNow() {
     if (fastSkipInFlight) return
     fastSkipInFlight = true
-    if (nextTurnTimer) {
-      clearTimeout(nextTurnTimer)
-      nextTurnTimer = null
-    }
+    wanting = true
+    errorMessage = undefined
+    // Silence the old line and the old song at once, then look for the next.
+    endSpeech?.()
+    void player.stop()
+    clearNextTurn()
+    publishPlayer()
 
-    const excludeIds = lastSongId !== undefined ? new Set([lastSongId]) : new Set<number>()
     const rotatedQueries = [
       ...FAST_SKIP_QUERIES.slice(fastSkipCursor),
       ...FAST_SKIP_QUERIES.slice(0, fastSkipCursor),
@@ -322,11 +369,14 @@ export function startLiveDJ(hub: Hub): () => void {
     fastSkipCursor = (fastSkipCursor + 1) % Math.max(1, FAST_SKIP_QUERIES.length)
 
     console.log('[live] fast skip: resolving next song without DJ turn')
-    const nextSong = await resolvePlayQueue(rotatedQueries, excludeIds)
+    const nextSong = await resolvePlayQueue(rotatedQueries, lastSongId).catch((err: NcmError) => {
+      halt(err.message)
+      return null
+    })
     fastSkipInFlight = false
 
     if (stopped) return
-    if (nextSong && tryStartNextSong(nextSong, 'skip')) {
+    if (nextSong && tryStartNextSong(nextSong, false)) {
       runImmediatelyAfterTurn = false
       void speakSkipIntro(nextSong)
       return
@@ -335,15 +385,16 @@ export function startLiveDJ(hub: Hub): () => void {
     console.warn('[live] fast skip could not resolve a quick song; falling back to DJ turn')
     if (turnInFlight) {
       runImmediatelyAfterTurn = true
-    } else {
+    } else if (wanting) {
       scheduleNextTurn(0)
     }
   }
 
-  async function speakSkipIntro(song: Song) {
-    if (skipIntroInFlight || turnInFlight || stopped) return
-    skipIntroInFlight = true
+  async function speakSkipIntro(song: NcmSong) {
+    if (turnInFlight || stopped) return
     turnInFlight = true
+    const turnStart = Date.now()
+    const artist = song.artists.join(', ')
 
     const weather = await getWeather()
     const ctx = buildContext({
@@ -351,11 +402,11 @@ export function startLiveDJ(hub: Hub): () => void {
         now: new Date(),
         ...(weather ? { weather: weather.text } : {}),
       },
-      userInput: `The listener skipped into "${song.title}" by ${song.artist}. Say a short DJ intro for this exact track. Do not choose another song; play must be [].`,
+      userInput: `The listener skipped into "${song.name}" by ${artist}. Say a short DJ intro for this exact track. Do not choose another song; play must be [].`,
       historyLimit: 4,
     })
     const directive = buildDjDirective({
-      nowPlaying: { title: song.title, artist: song.artist },
+      nowPlaying: { title: song.name, artist },
       mode: 'mid-song',
     })
 
@@ -376,79 +427,101 @@ export function startLiveDJ(hub: Hub): () => void {
     const line: DjReply =
       reply ??
       ({
-        say: `Switching it up now with ${song.title} by ${song.artist}. Let this one reset the room.`,
+        say: `Switching it up now with ${song.name} by ${artist}. Let this one reset the room.`,
         play: [],
         reason: 'Fallback skip intro.',
         segue: '',
       } satisfies DjReply)
 
     const voice = await synthesizeSafely(line.say)
-    speakLine(line, voice?.url, voice?.wordTimings, () => {
-      skipIntroInFlight = false
+    if (stopped) return
+    if (!wanting) {
       turnInFlight = false
-      runImmediatelyAfterTurn = false
-      if (replyIfPending()) return
-      scheduleNextTurn(PAUSE_BETWEEN_MS)
-    })
+      replyIfPending()
+      return
+    }
+    speakLine(line, voice, () => finishTurn(turnStart))
   }
 
-  function tryStartNextSong(
-    nextSong: Song | null,
-    phase: 'intro' | 'post-speech' | 'skip' | 'reply',
-    force = false,
-  ) {
-    if (!nextSong) return false
+  function tryStartNextSong(next: NcmSong | null, force: boolean): boolean {
+    if (!next) return false
+    if (!force && (!wanting || player.hasTrack)) return false
+    if (next.id === lastSongId && player.hasTrack) return false
 
-    const sameSong = nextSong.id === lastSongId
-    const sinceLastSwap = Date.now() - lastSongChangeAt
-    const cooldownLeft = MIN_SONG_INTERVAL_MS - sinceLastSwap
-    const songEndedNow = hub.isCurrentSongEnded()
-    const isFirstSong = lastSongChangeAt === 0
-
-    if (sameSong) {
-      console.log(`[live] same song (${nextSong.id}); skipping song event to avoid restart`)
-      return false
+    const song: Song = {
+      id: next.id,
+      title: next.name,
+      artist: next.artists.join(', '),
+      album: next.album,
+      durationSec: next.durationSec,
+      positionSec: 0,
     }
-    if (!force && !songEndedNow && !isFirstSong) {
-      console.log(
-        `[live] song still playing; keep "${currentSong?.title}", ignoring "${nextSong.title}" until client signals song_ended`,
-      )
-      return false
-    }
-    if (!force && !songEndedNow && cooldownLeft > 0 && !isFirstSong) {
-      console.log(`[live] safety cooldown ${Math.round(cooldownLeft / 1000)}s; holding "${nextSong.title}"`)
-      return false
-    }
-
-    hub.emit({ type: 'song', song: nextSong })
-    lastSongId = nextSong.id
-    lastSongChangeAt = Date.now()
-    currentSong = { title: nextSong.title, artist: nextSong.artist }
+    wanting = true
+    lastSongId = next.id
+    currentSong = { title: song.title, artist: song.artist }
+    hub.emit({ type: 'song', song })
+    void player.play(next)
+    void publishLyrics(next.id)
     // Persist the played song as a type='song' row so the prompt can
     // build a "do not repeat" list across sessions. Direct DB insert,
     // not via hub.emit — clients don't need this in the timeline UI.
     messagesRepo.insert({
-      id: `song-${Date.now()}-${nextSong.id ?? Math.random().toString(36).slice(2, 8)}`,
+      id: `song-${Date.now()}-${next.id}`,
       ts: Math.floor((Date.now() - hub.sessionStartedAt) / 1000),
       type: 'song',
-      text: `${nextSong.title} — ${nextSong.artist}`,
+      text: `${song.title} — ${song.artist}`,
       status: 'done',
-      ...(nextSong.id !== undefined ? { songId: nextSong.id } : {}),
+      songId: next.id,
     })
-    const tag = force ? `forced ${phase}` : phase
-    console.log(`[live] started next song during ${tag}: ${nextSong.title} - ${nextSong.artist}`)
+    console.log(`[live] started: ${song.title} - ${song.artist}`)
     return true
   }
 
-  function speakLine(
-    reply: DjReply,
-    audioUrl: string | undefined,
-    wordTimings: WordTiming[] | undefined,
-    onDone: () => void,
-  ) {
+  // Lyrics are a nicety: a failure here never touches playback.
+  async function publishLyrics(songId: string) {
+    const lyrics = await getLyrics(songId).catch((err: Error) => {
+      console.warn('[live] lyrics failed:', err.message)
+      return { songId, status: 'none' as const, lines: [] }
+    })
+    // Another song may have started while this was loading.
+    if (!stopped && lastSongId === songId) hub.emit({ type: 'lyrics', lyrics })
+  }
+
+  // Turns the music down, plays a voice file, and turns the music back up.
+  // `onDone` runs exactly once: when the clip ends or the returned function
+  // cuts it off. `onFailed` runs instead if the clip cannot be played.
+  function startClip(file: string, onDone: () => void, onFailed: () => void): () => void {
+    let clip: VoiceClip | null = null
+    let over = false
+    const end = () => {
+      if (over) return
+      over = true
+      clip?.stop()
+      void player.duck(false)
+      onDone()
+    }
+    void player.duck(true).then(async () => {
+      if (over) return
+      clip = playVoice(file, player.volume)
+      const ok = await clip.done
+      if (over) return
+      if (ok) end()
+      else {
+        void player.duck(false)
+        onFailed()
+      }
+    })
+    return end
+  }
+
+  function speakLine(reply: DjReply, voice: SynthResult | null, onDone: () => void) {
+    // A replayed clip may still be running.
+    endSpeech?.()
     const id = `live-${Date.now()}`
     const ts = Math.floor((Date.now() - hub.sessionStartedAt) / 1000)
     const wordCount = reply.say.split(/\s+/).filter(Boolean).length
+    // Fish returns 128 kbps MP3, so the size gives the length.
+    const perWordMs = voice ? (voice.bytes * 8) / 128 / Math.max(1, wordCount) : PER_WORD_MS
 
     hub.emit({ type: 'tts_state', state: 'speaking' })
     hub.emit({
@@ -460,48 +533,59 @@ export function startLiveDJ(hub: Hub): () => void {
         text: reply.say,
         status: 'speaking',
         highlightWord: 0,
-        ...(audioUrl && { audioUrl }),
-        ...(wordTimings && { wordTimings }),
+        ...(voice && { audioUrl: voice.url }),
       },
     })
 
-    if (!audioUrl) {
-      for (let w = 0; w < wordCount; w++) {
-        later(w * PER_WORD_MS, () => {
-          hub.emit({ type: 'message_word', id, wordIdx: w })
-        })
-      }
+    const timers: ReturnType<typeof setTimeout>[] = []
+    for (let w = 0; w < wordCount; w++) {
+      timers.push(
+        setTimeout(() => hub.emit({ type: 'message_word', id, wordIdx: w }), w * perWordMs),
+      )
     }
 
-    // The speak-done logic is split out so onUserMessage can fire it early
-    // (see the activeSpeakDoneFire ref). It MUST be idempotent — if the
-    // user-message handler invokes it, the setTimeout below would otherwise
-    // double-fire; we guard by clearing both refs as the first step.
-    const fire = () => {
-      if (activeSpeakDoneFire !== fire) return // already fired
-      activeSpeakDoneFire = null
-      activeSpeakDoneTimer = null
+    let over = false
+    const done = () => {
+      if (over) return
+      over = true
+      timers.forEach((t) => clearTimeout(t))
+      endSpeech = null
       hub.emit({ type: 'message_done', id })
       hub.emit({ type: 'tts_state', state: 'idle' })
-      onDone()
+      if (!stopped) onDone()
     }
-    activeSpeakDoneFire = fire
-    activeSpeakDoneTimer = setTimeout(() => {
-      if (activeSpeakDoneTimer) timers.delete(activeSpeakDoneTimer)
-      if (!stopped) fire()
-    }, wordCount * PER_WORD_MS)
-    timers.add(activeSpeakDoneTimer)
+    // Without audio, hold the line on screen for a reading pace instead.
+    const readSilently = () => {
+      timers.push(setTimeout(done, wordCount * PER_WORD_MS))
+      endSpeech = done
+    }
+
+    if (voice) endSpeech = startClip(voice.absPath, done, readSilently)
+    else readSilently()
   }
 
-  scheduleNextTurn(500)
+  function replayClip(file: string) {
+    // A line being spoken live ends first; its turn then carries on as usual.
+    endSpeech?.()
+    hub.emit({ type: 'tts_state', state: 'speaking' })
+    const done = () => {
+      endSpeech = null
+      hub.emit({ type: 'tts_state', state: 'idle' })
+    }
+    endSpeech = startClip(file, done, done)
+  }
 
-  return () => {
+  hub.emit({ type: 'song', song: FALLBACK_SONG })
+  // Silence anything left playing from a previous run.
+  void player.stop()
+
+  return async () => {
     stopped = true
-    if (nextTurnTimer) clearTimeout(nextTurnTimer)
-    nextTurnTimer = null
-    timers.forEach((t) => clearTimeout(t))
-    timers.clear()
+    clearNextTurn()
+    endSpeech?.()
     unsubscribeSongEnded()
     unsubscribeUserMessage()
+    unsubscribeControl()
+    await player.close()
   }
 }

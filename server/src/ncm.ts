@@ -1,207 +1,282 @@
-// Thin wrapper over NeteaseCloudMusicApi. Keeps the rest of Zendia away from
-// package-specific response shapes and cookie plumbing.
+// Thin wrapper over the official NetEase CLI (`ncm-cli`, npm package
+// @music163/ncm-cli). The CLI owns login, playback (through mpv) and the
+// mandatory play-data reporting; this module only runs its commands and
+// reshapes the JSON it prints.
 
 import 'dotenv/config'
-import api from 'NeteaseCloudMusicApi'
+import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import path from 'node:path'
+import type { LyricLine, Lyrics } from './types.js'
 
-const NCM_COOKIE = process.env.NCM_COOKIE?.trim() || undefined
-
-let warnedNoCookie = false
-function ensureCookieWarning() {
-  if (!NCM_COOKIE && !warnedNoCookie) {
-    warnedNoCookie = true
-    console.warn(
-      '[ncm] NCM_COOKIE not set. VIP-locked songs and user playlists may be unavailable. See server/.env.example for setup.',
-    )
-  }
-}
+const CLI_PARTS = ['node_modules', '@music163', 'ncm-cli', 'dist', 'index.js']
+const COMMAND_TIMEOUT_MS = 20_000
 
 export type NcmSong = {
-  id: number
+  /** Encrypted song id (32 hex chars), used by every API command. */
+  id: string
+  /** Plain numeric id; `play` needs both. */
+  originalId: number
   name: string
   artists: string[]
   album: string
-  fee?: number
-  /** Album cover, https-normalized. Feeds the OS lock-screen artwork. */
-  artworkUrl?: string
+  durationSec: number
 }
 
 export type NcmPlaylist = {
-  id: number
+  id: string
   name: string
-  trackCount?: number
-  specialType?: number
 }
 
-type CloudSearchBody = {
-  result?: {
-    songs?: Array<{
-      id: number
-      name: string
-      ar?: Array<{ name: string }>
-      al?: { name: string; picUrl?: string }
-      fee?: number
-    }>
+export type NcmPlaybackState = {
+  status: string
+  position: number
+  duration: number
+}
+
+/** `fatal` errors need the user to act, so retrying them is pointless. */
+export class NcmError extends Error {
+  constructor(
+    message: string,
+    readonly fatal: boolean,
+  ) {
+    super(message)
+    this.name = 'NcmError'
   }
 }
 
-type SongUrlV1Body = {
-  data?: Array<{
-    id: number
-    url: string | null
-    br?: number
-    expi?: number
-  }>
+export function isSongId(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9A-Fa-f]{32}$/.test(value)
 }
 
-type UserAccountBody = {
-  profile?: {
-    userId?: number
-    nickname?: string
+function findCli(): string {
+  const override = process.env.NCM_CLI_PATH?.trim()
+  const nodeDir = path.dirname(process.execPath)
+  const candidates = override
+    ? [override]
+    : [
+        // npm's global prefix: %APPDATA%\npm on Windows, ../lib elsewhere.
+        ...(process.env.APPDATA ? [path.join(process.env.APPDATA, 'npm', ...CLI_PARTS)] : []),
+        path.join(nodeDir, ...CLI_PARTS),
+        path.join(nodeDir, '..', 'lib', ...CLI_PARTS),
+      ]
+  const found = candidates.find((candidate) => existsSync(candidate))
+  if (!found) {
+    throw new NcmError(
+      '找不到 ncm-cli。请运行 npm install -g @music163/ncm-cli，或在 server/.env 设置 NCM_CLI_PATH。',
+      true,
+    )
   }
+  return found
 }
 
-type UserPlaylistBody = {
-  playlist?: Array<{
-    id: number
-    name: string
-    trackCount?: number
-    specialType?: number
-  }>
-}
-
-type PlaylistDetailBody = {
-  playlist?: {
-    id: number
-    name: string
-    tracks?: Array<{
-      id: number
-      name: string
-      ar?: Array<{ name: string }>
-      al?: { name: string }
-    }>
+function toError(detail: string): NcmError {
+  if (/总量超限|次数超限|超出.*限/.test(detail)) {
+    return new NcmError('网易云接口今天的调用次数用完了。', true)
   }
+  if (/未登录|请先登录|需要登录|登录.*(失效|过期)/.test(detail)) {
+    return new NcmError('ncm-cli 还没登录。请在终端运行 ncm-cli login。', true)
+  }
+  if (/未配置|请先配置|ncm-cli configure/.test(detail)) {
+    return new NcmError('ncm-cli 还没配置密钥。请在终端运行 ncm-cli configure。', true)
+  }
+  return new NcmError(`ncm-cli 出错：${detail.slice(0, 200)}`, false)
 }
 
-// NCM hands back `http://p1.music.126.net/...`. Force https so the artwork
-// still loads if the PWA is ever served over TLS — a mixed-content block
-// would silently leave the lock screen blank.
-function normalizeArtwork(picUrl: string | undefined): string | undefined {
-  if (!picUrl) return undefined
-  return picUrl.replace(/^http:\/\//, 'https://')
-}
-
-export async function searchSong(keywords: string, limit = 5): Promise<NcmSong[]> {
-  ensureCookieWarning()
-  const res = await api.cloudsearch({
-    keywords,
-    type: 1,
-    limit,
-    ...(NCM_COOKIE && { cookie: NCM_COOKIE }),
+// Arguments go to the CLI as an array with no shell in between. Search words
+// come from the model and from listener chat, so they must never be parsed as
+// part of a command line.
+function runCli(args: string[]): Promise<Record<string, unknown>> {
+  const cli = findCli()
+  return new Promise((resolve, reject) => {
+    execFile(
+      process.execPath,
+      [cli, ...args],
+      { timeout: COMMAND_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 },
+      (error, stdout, stderr) => {
+        // `play` prints nothing on success.
+        if (!error && !stdout.trim()) return resolve({})
+        let json: Record<string, unknown> | undefined
+        try {
+          // Skip any notice the CLI prints ahead of the JSON.
+          json = JSON.parse(stdout.slice(stdout.indexOf('{'))) as Record<string, unknown>
+        } catch {
+          json = undefined
+        }
+        const failed =
+          !json || json.success === false || (typeof json.code === 'number' && json.code !== 200)
+        if (error || failed) {
+          const detail =
+            (typeof json?.message === 'string' && json.message) ||
+            stderr.trim() ||
+            stdout.trim() ||
+            error?.message ||
+            'no output'
+          return reject(toError(detail))
+        }
+        resolve(json!)
+      },
+    )
   })
-  const body = res.body as CloudSearchBody
-  const songs = body.result?.songs ?? []
-  return songs.map((s) => {
-    const artworkUrl = normalizeArtwork(s.al?.picUrl)
-    return {
-      id: s.id,
-      name: s.name,
-      artists: (s.ar ?? []).map((a) => a.name),
-      album: s.al?.name ?? '',
-      fee: s.fee,
-      ...(artworkUrl && { artworkUrl }),
-    }
+}
+
+type RawSong = {
+  id?: string
+  originalId?: number
+  name?: string
+  duration?: number
+  artists?: Array<{ name?: string }>
+  fullArtists?: Array<{ name?: string }>
+  album?: { name?: string }
+  visible?: boolean
+  playFlag?: boolean
+}
+
+// NetEase also lists songs that cannot be played through this API.
+function isPlayable(song: RawSong): boolean {
+  return song.visible !== false && song.playFlag !== false
+}
+
+function toSongs(raw: unknown): NcmSong[] {
+  if (!Array.isArray(raw)) return []
+  return (raw as RawSong[]).flatMap((song) => {
+    if (!isSongId(song.id) || !Number.isFinite(song.originalId) || !song.name) return []
+    const artists = song.artists?.length ? song.artists : (song.fullArtists ?? [])
+    return [
+      {
+        id: song.id,
+        originalId: song.originalId!,
+        name: song.name,
+        artists: artists.map((a) => a.name ?? '').filter(Boolean),
+        album: song.album?.name ?? '',
+        durationSec: Math.round((song.duration ?? 0) / 1000),
+      },
+    ]
   })
 }
 
-export async function getSongUrl(
-  id: number,
-  level: 'standard' | 'higher' | 'exhigh' | 'lossless' = 'standard',
-): Promise<{ url: string; expiresAt?: number } | null> {
-  ensureCookieWarning()
-  const res = await api.song_url_v1({
-    id,
-    level: level as never,
-    ...(NCM_COOKIE && { cookie: NCM_COOKIE }),
+// `--userInput` is a note NetEase asks callers to attach. It stays a fixed
+// phrase so listener chat is never sent along.
+export async function searchSong(keyword: string, limit = 5): Promise<NcmSong[]> {
+  const res = await runCli([
+    'search',
+    'song',
+    '--keyword',
+    keyword.trim().slice(0, 100),
+    '--limit',
+    String(limit),
+    '--userInput',
+    '电台搜歌',
+  ])
+  const records = (res.data as { records?: unknown } | undefined)?.records
+  return toSongs(Array.isArray(records) ? (records as RawSong[]).filter(isPlayable) : [])
+}
+
+const LRC_STAMP = /\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]/g
+
+// "[01:02.50]words" lines, possibly with several stamps on one line.
+function parseLrc(raw: unknown): LyricLine[] {
+  if (typeof raw !== 'string') return []
+  return raw
+    .split('\n')
+    .flatMap((line) => {
+      const stamps = [...line.matchAll(LRC_STAMP)]
+      const text = line.replace(LRC_STAMP, '').trim()
+      if (!text) return []
+      return stamps.map((m) => ({ t: Number(m[1]) * 60 + Number(m[2]!.replace(':', '.')), text }))
+    })
+    .sort((a, b) => a.t - b.t)
+}
+
+export async function getLyrics(songId: string): Promise<Lyrics> {
+  if (!isSongId(songId)) throw new Error('invalid song id')
+  const res = await runCli(['song', 'lyric', '--songId', songId, '--userInput', '读取歌词'])
+  const data = res.data as
+    | { lyric?: unknown; transLyric?: unknown; pureMusic?: boolean | null }
+    | undefined
+  if (data?.pureMusic) return { songId, status: 'pure', lines: [] }
+  // Translations carry the same time stamps as the lines they translate.
+  const translated = new Map(
+    parseLrc(data?.transLyric).map((l) => [Math.round(l.t * 100), l.text]),
+  )
+  const lines = parseLrc(data?.lyric).map((l) => {
+    const tr = translated.get(Math.round(l.t * 100))
+    return tr ? { ...l, tr } : l
   })
-  const body = res.body as SongUrlV1Body
-  const first = body.data?.[0]
-  if (!first?.url) return null
-  return { url: first.url, ...(first.expi !== undefined && { expiresAt: first.expi }) }
+  return { songId, status: lines.length > 0 ? 'ok' : 'none', lines }
 }
 
-// Toggle the heart on the user's "我喜欢的音乐" playlist for a given track.
-// `liked = true` adds; `liked = false` removes.
-export async function setSongLiked(songId: number, liked: boolean): Promise<{ ok: boolean }> {
-  ensureCookieWarning()
-  if (!NCM_COOKIE) throw new Error('NCM_COOKIE is required to like songs')
-  const res = await api.like({
-    id: songId,
-    like: liked,
-    cookie: NCM_COOKIE,
-  })
-  // NCM responds with { code: 200, ... } on success.
-  const body = res.body as { code?: number }
-  return { ok: body.code === 200 }
+export async function setSongLiked(songId: string, liked: boolean): Promise<void> {
+  if (!isSongId(songId)) throw new Error('invalid song id')
+  await runCli(['song', liked ? 'like' : 'dislike', '--songId', songId, '--userInput', '红心歌曲'])
 }
 
-export async function getCurrentNcmUser(): Promise<{ userId: number; nickname?: string }> {
-  ensureCookieWarning()
-  if (!NCM_COOKIE) throw new Error('NCM_COOKIE is required to read user playlists')
-
-  const res = await api.user_account({ cookie: NCM_COOKIE })
-  const body = res.body as UserAccountBody
-  const userId = body.profile?.userId
-  if (!userId) throw new Error('Could not read NCM user id from user_account response')
-  return { userId, ...(body.profile?.nickname ? { nickname: body.profile.nickname } : {}) }
+export async function getLikedPlaylist(): Promise<NcmPlaylist> {
+  const res = await runCli(['user', 'favorite', '--userInput', '读取红心歌单'])
+  const data = res.data as { id?: string; name?: string } | undefined
+  if (!data?.id) throw new NcmError('读不到红心歌单。', false)
+  return { id: data.id, name: data.name ?? '红心歌单' }
 }
 
-export async function getUserPlaylists(uid: number, limit = 100): Promise<NcmPlaylist[]> {
-  ensureCookieWarning()
-  const res = await api.user_playlist({
-    uid,
-    limit,
-    offset: 0,
-    ...(NCM_COOKIE && { cookie: NCM_COOKIE }),
-  })
-  const body = res.body as UserPlaylistBody
-  return (body.playlist ?? []).map((p) => ({
-    id: p.id,
-    name: p.name,
-    ...(p.trackCount !== undefined && { trackCount: p.trackCount }),
-    ...(p.specialType !== undefined && { specialType: p.specialType }),
-  }))
+// Every song, playable or not: this is used to describe the listener's taste.
+export async function getPlaylistSongs(playlistId: string): Promise<NcmSong[]> {
+  const songs: NcmSong[] = []
+  const PAGE = 100
+  for (let offset = 0; offset < 2000; offset += PAGE) {
+    const res = await runCli([
+      'playlist',
+      'tracks',
+      '--playlistId',
+      playlistId,
+      '--limit',
+      String(PAGE),
+      '--offset',
+      String(offset),
+      '--userInput',
+      '读取歌单歌曲',
+    ])
+    const page = Array.isArray(res.data) ? res.data : []
+    songs.push(...toSongs(page))
+    if (page.length < PAGE) break
+  }
+  return songs
 }
 
-export async function getPlaylistSongs(id: number): Promise<NcmSong[]> {
-  ensureCookieWarning()
-  const res = await api.playlist_detail({
-    id,
-    ...(NCM_COOKIE && { cookie: NCM_COOKIE }),
-  })
-  const body = res.body as PlaylistDetailBody
-  const tracks = body.playlist?.tracks ?? []
-  return tracks.map((s) => ({
-    id: s.id,
-    name: s.name,
-    artists: (s.ar ?? []).map((a) => a.name),
-    album: s.al?.name ?? '',
-  }))
+export async function playSong(song: Pick<NcmSong, 'id' | 'originalId'>): Promise<void> {
+  await runCli([
+    'play',
+    '--song',
+    '--encrypted-id',
+    song.id,
+    '--original-id',
+    String(song.originalId),
+  ])
 }
 
-export async function getMyLikedPlaylistSongs(): Promise<{
-  user: { userId: number; nickname?: string }
-  playlist: NcmPlaylist
-  songs: NcmSong[]
-}> {
-  const user = await getCurrentNcmUser()
-  const playlists = await getUserPlaylists(user.userId)
-  const liked =
-    playlists.find((p) => p.specialType === 5) ??
-    playlists.find((p) => p.name.includes('喜欢')) ??
-    playlists[0]
+export async function pausePlayback(): Promise<void> {
+  await runCli(['pause'])
+}
 
-  if (!liked) throw new Error('No playlists found for current NCM user')
-  const songs = await getPlaylistSongs(liked.id)
-  return { user, playlist: liked, songs }
+export async function resumePlayback(): Promise<void> {
+  await runCli(['resume'])
+}
+
+export async function stopPlayback(): Promise<void> {
+  await runCli(['stop'])
+}
+
+export async function setPlaybackVolume(percent: number): Promise<void> {
+  await runCli(['volume', String(Math.round(Math.min(100, Math.max(0, percent))))])
+}
+
+export async function getPlaybackState(): Promise<NcmPlaybackState> {
+  const res = await runCli(['state'])
+  const state = res.state as Partial<NcmPlaybackState> | undefined
+  // A missing state must not read as "stopped", which would end the track.
+  if (!state?.status) throw new NcmError('ncm-cli 没有返回播放状态。', false)
+  return {
+    status: state.status,
+    position: state?.position ?? 0,
+    duration: state?.duration ?? 0,
+  }
 }

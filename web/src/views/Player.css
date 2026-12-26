@@ -1,23 +1,39 @@
+/* ---------- Layout: lyrics + player on the left, chat on the right ---------- */
 .view-player {
-  display: flex;
-  flex-direction: column;
+  display: grid;
   flex: 1;
+  min-height: 0;
   background: var(--bg);
+  grid-template-columns: 320px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    'head chat'
+    'lyrics chat'
+    'player chat'
+    'foot chat';
+}
+
+.side-head { grid-area: head; }
+.lyrics-pane { grid-area: lyrics; }
+.player-panel { grid-area: player; }
+.side-foot { grid-area: foot; }
+.chat { grid-area: chat; }
+
+.side-head,
+.lyrics-pane,
+.player-panel,
+.side-foot {
+  background: var(--bg-elev);
+  border-right: 1px solid var(--border);
 }
 
 /* ---------- Header ---------- */
 .player-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 18px 20px 10px;
-  font-family: var(--mono);
-}
-
-.player-header-left {
-  display: flex;
-  align-items: center;
   gap: 12px;
+  padding: 16px 20px 10px;
+  font-family: var(--mono);
 }
 
 .avatar {
@@ -51,9 +67,19 @@
   color: var(--brand);
 }
 
-/* Shared by OnAirBadge dot, StationFooter status, and any other future
-   "live" indicator. Kept here near the top because the keyframes need
-   to be parsed before any rule that references them. */
+.clock {
+  margin-left: auto;
+  font-size: 24px;
+  line-height: 1;
+  color: var(--text);
+}
+
+.mono {
+  font-family: var(--mono);
+}
+
+/* Shared by the status dot and the connection state. Declared before the
+   rules that use them. */
 @keyframes pulse {
   0%,
   100% { opacity: 0.6; }
@@ -65,76 +91,15 @@
   50% { opacity: 1; }
 }
 
-.player-header-right {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  color: var(--text-dim);
-  transition: color 120ms ease, background 120ms ease;
-}
-
-.icon-btn:hover {
-  color: var(--text);
-  background: rgba(255, 255, 255, 0.06);
-}
-
-.icon-btn:active {
-  transform: scale(0.92);
-}
-
-.mono {
-  font-family: var(--mono);
-}
-
-/* ---------- Clock hero ---------- */
-.clock-hero {
-  text-align: center;
-  padding: 4px 16px 18px;
-  font-family: var(--pixel);
-  color: var(--text);
-  user-select: none;
-}
-
-.clock-time {
-  font-size: 84px;
-  line-height: 1;
-  letter-spacing: 0.04em;
-  text-shadow: 0 0 16px rgba(255, 255, 255, 0.05);
-}
-
-.clock-day {
-  margin-top: 8px;
-  font-size: 18px;
-  letter-spacing: 0.06em;
-  color: var(--text-dim);
-}
-
-.clock-date {
-  margin-top: 2px;
-  font-size: 14px;
-  letter-spacing: 0.18em;
-  color: var(--text-faint);
-}
-
-/* ---------- Weather strip (under the clock) ---------- */
+/* ---------- Weather ---------- */
 .weather-strip {
   display: flex;
   align-items: center;
-  justify-content: center;
   gap: 6px;
-  padding: 2px 16px 12px;
+  padding: 0 20px 10px;
   font-family: var(--pixel);
-  font-size: 16px;
-  letter-spacing: 0.14em;
+  font-size: 15px;
+  letter-spacing: 0.1em;
   color: var(--text-dim);
   user-select: none;
 }
@@ -154,22 +119,16 @@
   color: var(--text-faint);
 }
 
-/* ---------- ON AIR badge ---------- */
+/* ---------- ON AIR status line ---------- */
 .on-air {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  justify-content: center;
   gap: 8px;
-  margin: 0 auto 16px;
-  padding: 6px 14px;
-  border: 1px solid var(--text-faint);
-  border-radius: 999px;
+  padding: 0 20px 8px;
   font-family: var(--pixel);
-  font-size: 14px;
+  font-size: 15px;
   letter-spacing: 0.14em;
   color: var(--text-dim);
-  width: max-content;
-  align-self: center;
 }
 
 .on-air-dot {
@@ -188,11 +147,6 @@
   color: var(--text-faint);
 }
 
-.on-air.is-idle {
-  border-color: rgba(45, 212, 167, 0.4);
-  color: var(--text-dim);
-}
-
 .on-air.is-idle .on-air-dot {
   background: var(--accent);
   box-shadow: 0 0 6px var(--accent);
@@ -200,7 +154,6 @@
 }
 
 .on-air.is-speaking {
-  border-color: var(--accent);
   color: var(--text);
 }
 
@@ -211,7 +164,6 @@
 }
 
 .on-air.is-thinking {
-  border-color: rgba(212, 168, 67, 0.6);
   color: var(--accent-amber);
 }
 
@@ -221,184 +173,326 @@
   animation: thinking-blink 0.8s ease-in-out infinite;
 }
 
-/* ---------- DJ waveform ---------- */
 .dj-waveform {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 2px;
-  height: 100px;
-  padding: 16px 20px 24px;
+  height: 12px;
 }
 
 .dj-bar {
-  flex: 1;
-  background: var(--text-dim);
-  min-width: 2px;
+  width: 3px;
+  height: 100%;
   border-radius: 1px;
-  opacity: 0.4;
-  transition: opacity 240ms ease, background 240ms ease;
+  background: var(--accent);
+  animation: dj-bounce 0.7s ease-in-out infinite alternate;
 }
 
-.dj-waveform.is-speaking .dj-bar {
-  background: var(--text);
-  opacity: 0.9;
+@keyframes dj-bounce {
+  from { transform: scaleY(0.3); }
+  to { transform: scaleY(1); }
 }
 
-.dj-waveform.is-live .dj-bar {
-  /* Heights are driven per-frame from AnalyserNode, so disable
-     transitions to avoid lag. Color/opacity transitions still feel
-     fine because they only react to the speaking state flag. */
-  transition: background 240ms ease, opacity 240ms ease;
+/* ---------- Lyrics ---------- */
+.lyrics-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 
-/* ---------- Now playing card ---------- */
-.now-playing {
-  background: var(--card);
-  color: var(--card-fg);
-  border-radius: 14px;
-  margin: 0 16px;
-  padding: 12px 16px 12px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
+.lyrics-notice {
+  margin: auto;
+  padding: 16px;
+  color: var(--text-dim);
+  font-size: 14px;
 }
 
-/* Center the title/subtitle block; CJK & long English titles read better
-   centered when the row of controls below them is full-width. */
-.now-playing-meta {
+.lyrics-list {
+  /* offsetTop of each line is measured from here. */
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 20px;
+  text-align: center;
+  scrollbar-width: none;
+}
+
+.lyrics-list::before,
+.lyrics-list::after {
+  content: '';
+  display: block;
+  height: 40%;
+}
+
+.lyric {
+  margin: 0;
+  padding: 7px 0;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--text-dim);
+  transition: color 200ms ease;
+}
+
+.lyric[aria-current='true'] {
+  color: var(--brand);
+  font-weight: 600;
+  font-size: 17px;
+}
+
+.lyric-tr {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  opacity: 0.75;
+}
+
+/* ---------- Player ---------- */
+.player-panel {
+  border-top: 1px solid var(--border);
+  padding: 14px 20px 12px;
+}
+
+.player-error {
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--accent-amber);
+  border-radius: 8px;
+  color: var(--accent-amber);
+  font-size: 13px;
+}
+
+.track {
   text-align: center;
 }
 
-.np-title {
-  font-size: 18px;
-  line-height: 1.2;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+.track-title,
+.track-sub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.track-title {
   margin: 0 0 2px;
-  color: var(--card-fg);
-  /* Single-line, ellipsis on overflow. Long titles deprioritised. */
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text);
 }
 
-.np-sub {
+.track-sub {
   font-size: 12px;
-  color: var(--card-sub);
-  margin-bottom: 10px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  color: var(--text-dim);
 }
 
-.np-sep {
-  margin: 0 4px;
-}
-
-.np-controls {
-  display: grid;
-  grid-template-columns: auto 1fr auto auto auto;
-  align-items: center;
-  gap: 10px;
-}
-
-.np-like {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: #08060d;
-  background: transparent;
-  transition: color 160ms ease, transform 120ms ease, background 160ms ease;
-}
-
-.np-like:disabled {
-  opacity: 0.25;
-  cursor: not-allowed;
-}
-
-.np-like:not(:disabled):active {
-  transform: scale(0.92);
-}
-
-.np-like.is-liked {
-  color: var(--brand);
-}
-
-.np-dislike {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--card-sub);
-  background: transparent;
-  transition: color 160ms ease, transform 120ms ease, background 160ms ease;
-}
-
-.np-dislike:disabled {
-  opacity: 0.25;
-  cursor: not-allowed;
-}
-
-.np-dislike:not(:disabled):hover {
-  color: #08060d;
-  background: rgba(0, 0, 0, 0.05);
-}
-
-.np-dislike:not(:disabled):active {
-  transform: scale(0.92);
-}
-
-.np-toggle {
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  background: #08060d;
-  color: #fff;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.np-progress {
-  display: flex;
-  align-items: center;
-}
-
-.np-progress-bar {
-  width: 100%;
+.track-bar {
   height: 3px;
-  background: #e5e5e5;
+  margin-top: 12px;
   border-radius: 2px;
+  background: var(--border);
   overflow: hidden;
 }
 
-.np-progress-fill {
+.track-bar-fill {
   height: 100%;
-  background: #08060d;
+  background: var(--text);
   transition: width 200ms linear;
 }
 
-.np-time {
-  font-family: var(--pixel);
-  font-size: 16px;
-  letter-spacing: 0.04em;
-  color: var(--card-sub);
-  white-space: nowrap;
+.track-times {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 2px;
+  font-size: 15px;
+  color: var(--text-dim);
 }
 
-/* ---------- Message timeline ---------- */
-.message-timeline {
-  background: #f3f2ee;
-  color: var(--card-fg);
-  margin: 16px;
-  border-radius: 16px;
-  padding: 16px 18px;
+.controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.ctl {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text);
+  transition: background 120ms ease, color 120ms ease, transform 120ms ease;
+}
+
+.ctl:not(:disabled):hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.ctl:not(:disabled):active {
+  transform: scale(0.92);
+}
+
+.ctl:disabled {
+  opacity: 0.25;
+  cursor: not-allowed;
+}
+
+.ctl.is-liked {
+  color: var(--brand);
+}
+
+.ctl-toggle {
+  width: 40px;
+  height: 40px;
+  background: var(--text);
+  color: var(--bg);
+}
+
+.ctl-toggle:not(:disabled):hover {
+  background: #fff;
+}
+
+/* Only narrow windows need a button to show the lyrics. */
+.ctl.lyrics-toggle {
+  display: none;
+  font-size: 13px;
+}
+
+.volume {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 4px;
+  color: var(--text-dim);
+}
+
+.volume-range {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 64px;
+  height: 16px;
+  background: transparent;
+  cursor: pointer;
+  margin: 0;
+}
+
+/* Webkit (Chrome / Safari / Edge) */
+.volume-range::-webkit-slider-runnable-track {
+  height: 2px;
+  background: var(--text-faint);
+  border-radius: 1px;
+}
+.volume-range::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--text);
+  margin-top: -4px;
+  border: none;
+}
+.volume-range:focus {
+  outline: none;
+}
+.volume-range:focus::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.12);
+}
+
+/* Firefox */
+.volume-range::-moz-range-track {
+  height: 2px;
+  background: var(--text-faint);
+  border-radius: 1px;
+}
+.volume-range::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--text);
+  border: none;
+}
+
+/* ---------- Settings + connection ---------- */
+.side-foot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 9px 16px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.side-foot-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-dim);
+}
+
+.side-foot-link:hover {
+  color: var(--text);
+}
+
+.station-status.is-connected {
+  color: var(--accent);
+}
+
+.station-status.is-reconnecting {
+  color: var(--accent-amber);
+  animation: thinking-blink 1.4s ease-in-out infinite;
+}
+
+/* ---------- Chat ---------- */
+.chat {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.message-timeline {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.message-list {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  width: 100%;
+  max-width: 760px;
+  min-height: 100%;
+  margin: 0 auto;
+  padding: 24px 24px 16px;
+}
+
+.chat-start {
+  margin: auto;
+  padding: 10px 36px;
+  border-radius: 999px;
+  background: var(--brand);
+  color: var(--bg);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.chat-start:hover {
+  background: var(--brand-deep);
+  color: #fff;
+}
+
+.chat-waiting {
+  margin: auto;
+  color: var(--text-dim);
+  font-size: 14px;
 }
 
 .message-meta {
@@ -406,7 +500,7 @@
   align-items: center;
   gap: 6px;
   font-size: 13px;
-  color: #4a4a4a;
+  color: var(--text-dim);
   margin-bottom: 4px;
 }
 
@@ -415,14 +509,13 @@
 }
 
 .message-dot {
-  color: #b0b0b0;
+  color: var(--text-faint);
 }
 
 .message-ts {
   font-family: var(--pixel);
   font-size: 15px;
   letter-spacing: 0.03em;
-  color: #6b6b6b;
 }
 
 .message-replay {
@@ -432,17 +525,15 @@
   gap: 4px;
   font-size: 11px;
   letter-spacing: 0.14em;
-  color: #4a4a4a;
-  background: transparent;
+  color: var(--text-dim);
   padding: 2px 6px;
   border-radius: 3px;
   transition: color 120ms ease, background 120ms ease;
-  cursor: pointer;
 }
 
 .message-replay:hover {
-  color: #08060d;
-  background: rgba(0, 0, 0, 0.06);
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
 }
 
 .message-replay:active {
@@ -452,30 +543,31 @@
 .message-body {
   margin: 0;
   font-size: 15px;
-  line-height: 1.45;
-  color: #1c1c1c;
-  transform-origin: left top;
+  line-height: 1.6;
+  color: var(--text);
+  overflow-wrap: anywhere;
   transition:
     font-size 600ms cubic-bezier(0.2, 0.8, 0.2, 1),
     color 600ms ease,
-    font-weight 600ms ease,
-    line-height 600ms ease;
+    font-weight 600ms ease;
 }
 
 .message-speaking .message-body {
   /* While the TTS plays, the body becomes a green chat-bubble: the old
      per-character karaoke highlight read choppy on CJK. */
   background: var(--accent);
-  color: #fff;
+  color: #08060d;
   font-weight: 500;
-  font-size: 18px;
-  line-height: 1.45;
+  font-size: 17px;
   padding: 8px 12px;
   border-radius: 12px;
   transition: background 200ms ease, color 200ms ease;
 }
-.message-done .message-body { color: rgba(8, 6, 13, 0.32); }
-.message-pending .message-body { color: rgba(8, 6, 13, 0.55); }
+
+.message-done .message-body,
+.message-pending .message-body {
+  color: #b9b9b9;
+}
 
 .message {
   display: flex;
@@ -486,7 +578,7 @@
 
 .message-content {
   flex: 1;
-  min-width: 0; /* allow ellipsis on long lines inside the column */
+  min-width: 0;
 }
 
 .message-avatar {
@@ -516,21 +608,10 @@
   }
 }
 
-/* ---------- User-chat variant: right-aligned, green author label ---------- */
+/* The listener's own messages sit on the right. */
 .message.message-user-chat {
   align-self: flex-end;
-  max-width: 88%;
-  text-align: left;
-  flex-direction: row-reverse;
-}
-
-.message-user-chat .message-avatar {
-  background: var(--accent);
-  color: #08060d;
-  font-size: 12px;
-  font-family: var(--sans);
-  font-weight: 600;
-  letter-spacing: 0;
+  max-width: 80%;
 }
 
 .message-user-chat .message-meta {
@@ -541,43 +622,11 @@
   color: var(--accent);
 }
 
-/* User messages are static — never grow / fade with speaking state. */
 .message-user-chat .message-body {
-  color: #08060d;
-  font-size: 15px;
-  font-weight: 400;
-  line-height: 1.45;
-  background: rgba(45, 212, 167, 0.12);
-  border-radius: 12px;
-  padding: 8px 12px;
-}
-
-/* Override the speaking-state overgrow for user messages, just in case
-   playingOverride logic ever leaks into one (it shouldn't, but defensive). */
-.message-user-chat.message-speaking .message-body {
-  font-size: 15px;
-  font-weight: 400;
-  line-height: 1.45;
-}
-
-.message-sentinel {
-  height: 1px;
-}
-
-/* ---------- Footer (chat input + mini player as one sticky block) ---------- */
-.player-footer {
-  margin-top: auto;
-  position: sticky;
-  bottom: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--bg);
-}
-
-/* Inside the footer the mini-player no longer needs its own sticky/auto. */
-.player-footer .mini-player {
-  margin-top: 0;
-  position: static;
+  color: var(--text);
+  background: var(--accent-bg);
+  border-radius: 14px;
+  padding: 8px 14px;
 }
 
 /* ---------- Chat input ---------- */
@@ -585,20 +634,22 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 16px;
-  border-top: 1px solid var(--border);
-  background: var(--bg);
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 8px 24px 18px;
 }
 
 .chat-input-text {
   flex: 1;
+  min-width: 0;
   background: transparent;
-  border: 1px solid var(--border);
-  border-radius: 18px;
+  border: 1px solid var(--text-faint);
+  border-radius: 22px;
   color: var(--text);
   font: inherit;
   font-size: 14px;
-  padding: 8px 14px;
+  padding: 11px 18px;
   outline: none;
   transition: border-color 120ms ease, background 120ms ease;
 }
@@ -618,8 +669,9 @@
 }
 
 .chat-input-send {
-  width: 34px;
-  height: 34px;
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
   border-radius: 50%;
   background: var(--brand);
   color: var(--bg);
@@ -643,170 +695,62 @@
   transform: scale(0.92);
 }
 
-/* ---------- Bottom mini player ---------- */
-.mini-player {
-  margin-top: auto;
-  position: sticky;
-  bottom: 0;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  height: 56px;
-  padding: 0 16px;
-  padding-bottom: env(safe-area-inset-bottom);
-  background: var(--bg);
-  border-top: 1px solid var(--border);
-  backdrop-filter: blur(8px);
-}
+/* ---------- Narrow windows: player along the bottom ---------- */
+@media (max-width: 760px) {
+  .view-player {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      'head'
+      'chat'
+      'player'
+      'foot';
+  }
 
-.mini-time {
-  font-family: var(--pixel);
-  font-size: 17px;
-  letter-spacing: 0.04em;
-  color: var(--text);
-  width: 40px;
-}
+  .side-head,
+  .lyrics-pane,
+  .player-panel,
+  .side-foot {
+    border-right: none;
+  }
 
-.mini-waveform {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: 1.5px;
-  height: 26px;
-}
+  .side-head {
+    border-bottom: 1px solid var(--border);
+  }
 
-.mini-bar {
-  flex: 1;
-  background: var(--text-dim);
-  min-width: 2px;
-  border-radius: 1px;
-  opacity: 0.7;
-}
+  .weather-strip {
+    display: none;
+  }
 
-.mini-waveform.is-live .mini-bar {
-  background: var(--text);
-  opacity: 0.85;
-}
+  /* The lyrics take the chat's place while shown. */
+  .lyrics-pane {
+    display: none;
+    grid-area: chat;
+  }
 
-.mini-volume {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-dim);
-}
+  .view-player.is-lyrics .lyrics-pane {
+    display: flex;
+  }
 
-.mini-volume-range {
-  appearance: none;
-  -webkit-appearance: none;
-  width: 60px;
-  height: 16px;
-  background: transparent;
-  cursor: pointer;
-  margin: 0;
-}
+  .view-player.is-lyrics .chat {
+    display: none;
+  }
 
-/* Webkit (Chrome / Safari / Edge) */
-.mini-volume-range::-webkit-slider-runnable-track {
-  height: 2px;
-  background: var(--text-faint);
-  border-radius: 1px;
-}
-.mini-volume-range::-webkit-slider-thumb {
-  appearance: none;
-  -webkit-appearance: none;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--text);
-  margin-top: -4px;
-  border: none;
-}
-.mini-volume-range:focus {
-  outline: none;
-}
-.mini-volume-range:focus::-webkit-slider-thumb {
-  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.12);
-}
+  .ctl.lyrics-toggle {
+    display: inline-flex;
+  }
 
-/* Firefox */
-.mini-volume-range::-moz-range-track {
-  height: 2px;
-  background: var(--text-faint);
-  border-radius: 1px;
-}
-.mini-volume-range::-moz-range-thumb {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--text);
-  border: none;
-}
+  .player-panel {
+    padding: 8px 16px 6px;
+  }
 
-.mini-toggle {
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  background: var(--text);
-  color: var(--bg);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: transform 120ms ease;
-}
+  .track-bar {
+    margin-top: 6px;
+  }
 
-.mini-toggle:active {
-  transform: scale(0.92);
-}
-
-.mini-skip {
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  border: 1px solid var(--border);
-  color: var(--text);
-  background: rgba(255, 255, 255, 0.06);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: transform 120ms ease, background 120ms ease;
-}
-
-.mini-skip:hover {
-  background: rgba(255, 255, 255, 0.12);
-}
-
-.mini-skip:active {
-  transform: scale(0.92);
-}
-
-/* ---------- Station footer ---------- */
-.station-footer {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  height: 24px;
-  font-size: 12px;
-  letter-spacing: 0.18em;
-  color: var(--text-faint);
-  background: var(--bg);
-  border-top: 1px solid var(--border);
-  padding-bottom: env(safe-area-inset-bottom);
-}
-
-.station-id {
-  color: var(--text-dim);
-}
-
-.station-sep {
-  opacity: 0.5;
-}
-
-.station-status.is-connected {
-  color: var(--accent);
-}
-
-.station-status.is-reconnecting {
-  color: var(--accent-amber);
-  animation: thinking-blink 1.4s ease-in-out infinite;
+  .message-list,
+  .chat-input {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
 }

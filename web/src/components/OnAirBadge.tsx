@@ -1,13 +1,14 @@
+import DJWaveform from './DJWaveform'
+
 type Props = {
   speaking: boolean
   thinking: boolean
 }
 
-// "ON AIR" lamp under the clock. Always present; the dot color +
-// the small sub-label below reflect what the DJ is doing right now:
-//   - Speaking → green pulse + "BROADCASTING"
+// The status line: what the DJ is doing right now.
+//   - Speaking → green pulse + "BROADCASTING" + moving bars
 //   - Thinking → amber blink + "STANDBY"
-//   - Idle    → green slow pulse + "ON THE LINE"
+//   - Idle     → green slow pulse + "ON THE LINE"
 
 export default function OnAirBadge({ speaking, thinking }: Props) {
   const stateClass = speaking ? 'is-speaking' : thinking ? 'is-thinking' : 'is-idle'
@@ -20,7 +21,8 @@ export default function OnAirBadge({ speaking, thinking }: Props) {
       <span className="on-air-sep" aria-hidden="true">
         ·
       </span>
-      <span className="on-air-sub">{subLabel}</span>
+      <span>{subLabel}</span>
+      {speaking && <DJWaveform />}
     </div>
   )
 }

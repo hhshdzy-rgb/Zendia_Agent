@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createMockStream, createWebSocketStream, type ServerEvent } from '../lib/stream'
+import { positionAt } from '../lib/position'
 import type { ClientEvent, PlayerState } from '../types'
 
 const INITIAL: PlayerState = {
@@ -7,6 +8,7 @@ const INITIAL: PlayerState = {
   speaking: false,
   thinking: false,
   song: { title: '', artist: '', album: '', durationSec: 0, positionSec: 0 },
+  player: { playing: false, volume: 1 },
   messages: [],
 }
 
@@ -63,9 +65,30 @@ function reduce(state: PlayerState, e: ServerEvent): PlayerState {
     case 'weather':
       return { ...state, weather: e.weather }
     case 'song':
-      return { ...state, song: e.song }
+      return {
+        ...state,
+        song: e.song,
+        progressAt: undefined,
+        lyrics: state.lyrics?.songId === e.song.id ? state.lyrics : undefined,
+      }
+    case 'lyrics':
+      return { ...state, lyrics: e.lyrics }
     case 'song_progress':
-      return { ...state, song: { ...state.song, positionSec: e.positionSec } }
+      return {
+        ...state,
+        song: { ...state.song, positionSec: e.positionSec, durationSec: e.durationSec },
+        progressAt: performance.now(),
+      }
+    case 'player': {
+      if (e.player.playing) return { ...state, player: e.player }
+      // Pausing: hold the position where it had got to.
+      return {
+        ...state,
+        player: e.player,
+        song: { ...state.song, positionSec: positionAt(state, performance.now()) },
+        progressAt: undefined,
+      }
+    }
     case 'tts_state':
       // tts_state always supersedes any pending "thinking" — by the time
       // the DJ is speaking (or fully idle) the spinner should be gone.

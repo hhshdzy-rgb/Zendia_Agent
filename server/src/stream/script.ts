@@ -20,7 +20,6 @@ const DEMO_SONG: Song = {
   title: 'Monday Night Exhale',
   artist: 'SoundHelix',
   album: 'Demo',
-  streamUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3',
   durationSec: 0,
   positionSec: 0,
 }

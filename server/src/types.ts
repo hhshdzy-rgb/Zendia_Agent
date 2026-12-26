@@ -7,13 +7,30 @@ export type Song = {
   album: string
   durationSec: number
   positionSec: number
-  streamUrl?: string
-  // Stable identity, for example an NCM song id. Used so a fresh signed URL
-  // for the same track does not restart playback.
-  id?: number
-  // Album cover URL. Client feeds it to the OS media session so the track
-  // shows real artwork on the lock screen / notification shade.
-  artworkUrl?: string
+  // Encrypted NCM song id. Absent only for the idle placeholder.
+  id?: string
+}
+
+// Music playback on the server's computer.
+export type PlayerStatus = {
+  playing: boolean
+  volume: number // 0..1, before any ducking under the DJ voice
+  // Set when something needs the listener's attention.
+  error?: string
+}
+
+export type LyricLine = {
+  /** Seconds from the start of the song. */
+  t: number
+  text: string
+  /** Chinese translation, for songs in other languages. */
+  tr?: string
+}
+
+export type Lyrics = {
+  songId: string
+  status: 'ok' | 'pure' | 'none'
+  lines: LyricLine[]
 }
 
 export type WordTiming = {
@@ -30,7 +47,7 @@ export type Message = {
   status: 'pending' | 'speaking' | 'done' | 'failed'
   highlightWord?: number
   audioUrl?: string
-  songId?: number
+  songId?: string
   wordTimings?: WordTiming[]
 }
 
@@ -44,7 +61,9 @@ export type WeatherSnapshot = {
 export type ServerEvent =
   | { type: 'hello'; sessionStartedAt: number; weather?: WeatherSnapshot }
   | { type: 'song'; song: Song }
-  | { type: 'song_progress'; positionSec: number }
+  | { type: 'lyrics'; lyrics: Lyrics }
+  | { type: 'song_progress'; positionSec: number; durationSec: number }
+  | { type: 'player'; player: PlayerStatus }
   | { type: 'tts_state'; state: 'speaking' | 'idle' }
   // True the moment a user_message lands; false once the reply turn
   // emits tts_state='speaking' (or fails). Lets the UI show a
@@ -58,9 +77,11 @@ export type ServerEvent =
   | { type: 'weather'; weather: WeatherSnapshot }
 
 export type ClientEvent =
-  | { type: 'song_ended'; id?: number }
-  | { type: 'skip_song'; id?: number }
+  | { type: 'set_playing'; playing: boolean }
+  | { type: 'set_volume'; volume: number }
+  | { type: 'skip_song'; id?: string }
+  | { type: 'replay'; id: string }
   | { type: 'user_message'; text: string; clientMsgId: string }
-  | { type: 'like_song'; songId: number; liked: boolean }
-  | { type: 'dislike_song'; songId: number; title?: string; artist?: string }
+  | { type: 'like_song'; songId: string; liked: boolean }
+  | { type: 'dislike_song'; songId: string; title?: string; artist?: string }
   | { type: 'ping' }

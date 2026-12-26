@@ -17,9 +17,10 @@
 Zendia 拆成两个 app:
 
 - **`server/`** — Node.js 中枢:Express API + WebSocket 流 + SQLite 状态 + Claude
-  子进程适配器 + 网易云音乐查询 + Fish Audio TTS 缓存。
-- **`web/`** — Vite + React PWA:移动优先的播放器 UI、实时消息时间线、音乐播放、
-  TTS 播放、波形可视化。
+  子进程适配器 + 网易云音乐查询 + Fish Audio TTS 缓存。音乐和 DJ 语音也由它在
+  本机播放。
+- **`web/`** — Vite + React PWA,当遥控器用:正在播放、实时消息时间线、
+  播放 / 跳歌 / 音量 / 红心、聊天。
 
 运行时数据流:
 
@@ -27,10 +28,24 @@ Zendia 拆成两个 app:
 用户语料 / 环境 / 历史 → Claude DJ 契约 → { say, play[], reason, segue }
   → 持久化消息
   → Fish 合成 DJ 声音
-  → 网易云解析音乐 URL
+  → 用 ncm-cli 在网易云搜歌
+  → 本机播放音乐(ncm-cli + mpv)和 DJ 语音(mpv)
   → WebSocket 把 message / song 事件推给 PWA
 ```
 
+
+## 音乐环境
+
+Zendia 用网易云官方命令行工具放歌,需要先装好:
+
+1. [mpv](https://mpv.io),并在 `PATH` 里
+   (`winget install shinchiro.mpv` 或 `brew install mpv`)
+2. `npm install -g @music163/ncm-cli`
+3. 在网易云开放平台拿到 AppID 和私钥,运行 `ncm-cli configure` 填入,
+   再运行 `ncm-cli login` 扫码登录
+
+用 `cd server && npm run ncm:smoke` 验证。想让 DJ 参考你的红心歌单,运行
+`npm run ncm:likes`。
 
 ## 开发模式(两个终端)
 
@@ -56,67 +71,22 @@ npm run dev
 如果 `8910` 被别的项目占了,用 `PORT=xxxx npm run dev` 改端口,
 同时保持 Vite proxy(`web/vite.config.ts` 的 `ZENDIA_SERVER_PORT`)对齐。
 
-## 生产部署 / 局域网(Mac mini,家庭电台模式)
+## 生产运行(单进程)
 
-一个 Node 进程同时服务 PWA + API + WebSocket,绑 0.0.0.0,
-家里同一 WiFi 下的任意设备都能用浏览器访问。
-
-### Mac 上首次配置
+一个 Node 进程同时服务 PWA + API + WebSocket。只监听 `127.0.0.1`:网页控制的是
+这台电脑的音箱,所以别的设备访问不了。
 
 ```bash
-brew install node                         # 没装 Node 22+ 的话
-npm install -g @anthropic-ai/claude-code  # 装 claude CLI,跑一次登录
-git clone <你的 repo URL> Zendia
-cd Zendia
-npm run install:all                       # 一次装好 server + web 依赖
-cp server/.env.example server/.env
-# 编辑 server/.env,填:
-#   NCM_COOKIE=MUSIC_U=...
-#   FISH_API_KEY=...
-#   FISH_VOICE_ID=...        FISH_MODEL=...
-```
-
-### Build + 起服务
-
-```bash
-npm run build      # build PWA → web/dist
-npm start          # 起 Node server,自动 serve dist
-```
-
-启动日志会把所有可达 URL 打出来:
-
-```
-[zendia] PWA serve: on (web/dist found)
-[zendia] listening on:
-           http://localhost:8910
-           http://192.168.1.42:8910
-```
-
-把局域网那行(`192.168.1.x:8910`)在手机 / iPad 浏览器打开就能听。
-
-### 在 iPhone 上听 + 装 PWA
-
-1. iPhone 和 Mac **必须同一 WiFi**(4G/5G 不行)
-2. **Safari**(不是 Chrome)地址栏输入 `http://192.168.1.42:8910`
-3. 必须**亲手点一下**白色卡片的 ▶ 才能播音(iOS autoplay 政策)
-4. 装到主屏:Safari 底部分享 → 添加到主屏幕,出现一个橘色 Z 图标,
-   点开全屏沉浸,跟原生 app 一样
-
-⚠️ Safari 切到后台 / 锁屏 → 音频暂停。这是 iOS 政策,不是 bug。
-后台播放需要做原生 audio session 处理,后续再说。
-
-### 代码更新后
-
-```bash
-git pull
 npm run install:all
-npm run build
-# 当前 server 的终端 Ctrl+C,然后:
-npm start
+cp server/.env.example server/.env   # 然后填 FISH_API_KEY、FISH_VOICE_ID
+npm run build                        # build PWA → web/dist
+npm start                            # 浏览器打开 http://localhost:8910
 ```
 
-让 Mac 开机自启(不用一直开终端) — 用 `launchd` plist,
-后续会写一个模板放在 `deploy/` 下。
+点播放后电台才开始出声。关掉网页音乐继续放,停掉服务音乐也停。更新代码后运行
+`npm run install:all` 和 `npm run build`,再重启服务。
+
+Zendia 运行时如果在别处用 `ncm-cli` 放歌,两边会互相抢播放。
 
 ## 换 LLM 后端(国内用户必看)
 
@@ -188,19 +158,11 @@ cd server && npm run weather:smoke
 | `OPENAI_MODEL` | `openai` 时必填 | 对应平台的模型名 |
 | `WEATHER_LAT` / `WEATHER_LON` | 可选 | Open-Meteo 经纬度,设了 DJ 就知道天气 |
 | `WEATHER_PLACE` | 可选 | 天气前缀文案,如 `Beijing`(只入 prompt) |
-| `NCM_COOKIE` | 推荐 | 网易云的 `MUSIC_U` cookie。没 cookie 大量主流华语歌(VIP 锁)放不出 |
+| `NCM_CLI_PATH` | 可选 | 找不到 ncm-cli 时,指向它的 `dist/index.js` |
+| `ZENDIA_MPV` | 可选 | DJ 语音用的 mpv 路径 |
 | `FISH_API_KEY` | 必填 | Fish Audio API key,DJ 声音合成需要 |
 | `FISH_VOICE_ID` | 可选 | DJ 用的英文 voice id |
 | `FISH_MODEL` | 可选 | voice 对应的模型(如 `s2-pro`),默认 `speech-1.6` |
-
-### NCM cookie 怎么拿
-
-1. 浏览器登录 https://music.163.com/
-2. F12 → Application → Cookies → 找 `MUSIC_U`,复制 value
-3. `.env` 里写 `NCM_COOKIE=MUSIC_U=<那一长串>`(注意是整个 `MUSIC_U=xxx` 格式)
-
-⚠️ MUSIC_U 等同账号密码 — 泄露了请去 music.163.com 退出登录让 token 失效,
-然后重新登录拿新的。
 
 ### Fish voice 怎么拿
 
@@ -221,7 +183,7 @@ TTS voice 不会去念 CJK 字符。
 |---|---|
 | `EADDRINUSE :::8910` | 上次的 server 没退干净。`Get-NetTCPConnection -LocalPort 8910 -State Listen | % { Stop-Process -Id $_.OwningProcess -Force }`(Windows)/ `lsof -ti:8910 | xargs kill -9`(Mac) |
 | `command line is too long` | 历史消息太长撑爆了 systemPrompt。已经做了 stdin 兜底,如果还撞:`rm server/state.db*` 重置 |
-| `[live] could not resolve any of: [...]` | 模型推荐的歌全部 NCM 拿不到 URL。要么没 cookie,要么模型推了一堆英文老歌 |
+| `[live] could not resolve any of: [...]` | 模型给的搜索词都没搜到能播的歌,30 秒后会再试 |
+| 网页提示“歌曲没有开始播放” | 先在终端运行 `npm run ncm:smoke`;确认 `mpv --version` 有输出,改过 PATH 要重开终端 |
 | 浏览器 `Cannot GET /` | 你打到了 server 的端口(8910),前端 dev 时在 5173 |
-| 装了 PWA 但 audio 不响 | iOS 必须**手动点一下**播放键解锁 |
 | Vite 启动卡 5173 占用 | Vite 自动跳 5174 / 5175,看启动日志最后一行真实端口 |

@@ -17,7 +17,7 @@ function Shell() {
   const isPlayer = location.pathname === '/player'
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${isPlayer ? 'is-player' : ''}`}>
       <main className="app-main">
         <Routes>
           <Route path="/" element={<Navigate to="/player" replace />} />
