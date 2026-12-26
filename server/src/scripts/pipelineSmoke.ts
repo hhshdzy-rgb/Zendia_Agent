@@ -15,7 +15,7 @@ const directive =
   process.argv[2] ??
   buildDjDirective({
     nowPlaying: { title: 'Monday Night Exhale', artist: 'Bread' },
-    mode: 'mid-song',
+    mode: 'intro',
   })
 
 console.log('[pipeline] directive:', JSON.stringify(directive))

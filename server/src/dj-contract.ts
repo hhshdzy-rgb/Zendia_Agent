@@ -95,7 +95,7 @@ const SPEECH = {
 export function buildDjDirective(
   opts: {
     nowPlaying?: { title: string; artist: string }
-    mode?: 'intro' | 'mid-song' | 'reply' | 'pick' | 'lineup' | 'announce' | 'auto'
+    mode?: 'intro' | 'reply' | 'pick' | 'lineup' | 'announce'
     /** The language to speak; Chinese unless said otherwise. */
     language?: Language
     /**
@@ -110,7 +110,7 @@ export function buildDjDirective(
   } = {},
 ): string {
   const lines: string[] = ['Generate the next DJ segment.']
-  const mode = opts.mode ?? 'auto'
+  const mode = opts.mode ?? 'intro'
   const speech = SPEECH[opts.language ?? 'zh']
 
   if (mode === 'announce') {
@@ -199,21 +199,12 @@ export function buildDjDirective(
       '2. Feeling or theme: what the song carries.',
       '3. Hand-off: a clean exit back into the music.',
       'Do not repeat what your recent lines already said.',
+      '',
+      'Intro mode: queue a new song in play[] and introduce it.',
     )
-
-    if (mode === 'intro') {
-      lines.push('', 'Intro mode: queue a new song in play[] and introduce it.')
-    } else if (mode === 'mid-song') {
-      lines.push('', 'Mid-song mode: leave play empty and deepen the current track.')
-    } else {
-      lines.push(
-        '',
-        'Choose intro mode, with a new song in play[], or mid-song mode, with play empty, based on the moment.',
-      )
-    }
   }
 
-  if (mode !== 'announce' && mode !== 'mid-song') {
+  if (mode !== 'announce') {
     lines.push(
       '',
       'Each item of play[] is {"title", "artists"}: the song title alone, and who performs the version you mean. A search result is played only if its title matches and it is by one of those names, so write names as a Chinese music service lists them (周杰伦, not Jay Chou), and add other spellings it might use (久石譲, 久石让).',

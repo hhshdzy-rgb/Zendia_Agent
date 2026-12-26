@@ -43,7 +43,6 @@ import { historyNote, recallSong, skyOf, slotOf } from '../history.js'
 // hour, the weather and how it ended, which is what the choosing goes by.
 
 const PER_WORD_MS = 240
-const PAUSE_BETWEEN_MS = Number(process.env.ZENDIA_DJ_PAUSE_MS ?? 180_000)
 const MIN_TURN_MS = Number(process.env.ZENDIA_DJ_MIN_TURN_MS ?? 8000)
 // Wait before trying again when a turn ends with nothing to play.
 const RETRY_MS = 30_000
@@ -195,9 +194,6 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
   let offerFailed = false
   // The offered song to open with, until it is playing.
   let opening: NcmSong | null = null
-  // Set by switching language after this song was introduced: nothing more is
-  // said about it unprompted, and the new language starts with the next one.
-  let keepQuiet = false
   // Latest unanswered user chat. Set by onUserMessage; consumed by the next
   // generateTurn (and immediately cleared so we don't keep replying to it).
   // Multiple messages arriving while a turn is in flight collapse to the
@@ -371,8 +367,8 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
     return true
   }
 
-  // Release the turn and decide when the next one runs.
-  const finishTurn = (turnStart: number) => {
+  // Release the turn. While a song is on, nothing is said again unprompted.
+  const finishTurn = () => {
     turnInFlight = false
     const songEndedMeanwhile = runImmediatelyAfterTurn
     runImmediatelyAfterTurn = false
@@ -383,11 +379,7 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
       return
     }
     if (!upcoming && player.hasTrack) prepareNext()
-    if (!player.hasTrack) {
-      scheduleNextTurn(songEndedMeanwhile ? 0 : RETRY_MS)
-      return
-    }
-    scheduleNextTurn(Math.max(PAUSE_BETWEEN_MS, MIN_TURN_MS - (Date.now() - turnStart)))
+    if (!player.hasTrack) scheduleNextTurn(songEndedMeanwhile ? 0 : RETRY_MS)
   }
 
   const unsubscribeSongEnded = hub.onSongEnded(() => {
@@ -436,8 +428,6 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
       case 'set_language':
         // The line being spoken finishes; the one waiting is written again.
         if (upcoming) upcoming.intro = draftIntro(upcoming.song)
-        // Still waiting for its introduction: it gets one, in the new language.
-        keepQuiet = player.hasTrack && !pendingTrack
         return
       case 'replay': {
         const message = hub.findMessage(control.id)
@@ -461,7 +451,8 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
         publishPlayer()
         if (player.hasTrack) {
           void player.resume()
-          if (!turnInFlight) scheduleNextTurn(PAUSE_BETWEEN_MS)
+          // A reply made while paused leaves no next song ready.
+          if (!turnInFlight && !replyIfPending() && !upcoming) prepareNext()
         } else if (!turnInFlight) {
           scheduleNextTurn(0)
         }
@@ -497,18 +488,17 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
 
   const generateTurn = async () => {
     if (stopped || turnInFlight) return
-    if (!wanting && pendingUserMessage === null) return
-    if (pendingUserMessage === null && !player.hasTrack) return introduceNext()
-    if (pendingUserMessage === null && keepQuiet) return scheduleNextTurn(PAUSE_BETWEEN_MS)
+    if (pendingUserMessage === null) {
+      // A song's introduction is the only thing said about it unprompted.
+      if (wanting && !player.hasTrack) return introduceNext()
+      return
+    }
     turnInFlight = true
     const mine = ++turn
-    const turnStart = Date.now()
 
-    // Consume any pending user message — if present, this turn becomes
-    // a direct reply (mode = 'reply') instead of a normal broadcast turn.
+    // This turn answers the listener.
     const userMessage = pendingUserMessage
     pendingUserMessage = null
-    const mode = userMessage ? 'reply' : 'mid-song'
     const language = hub.getLanguage()
 
     // Weather goes into context every turn so the model can use it as a
@@ -525,19 +515,17 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
     const recentlyPlayed = messagesRepo.recentSongs(RECENT_SONGS).map((s) => s.text)
     const directive = buildDjDirective({
       ...(currentSong ? { nowPlaying: currentSong } : {}),
-      mode,
+      mode: 'reply',
       language,
-      ...(userMessage ? { userMessage } : {}),
+      userMessage,
       ...(recentlyPlayed.length > 0 ? { recentlyPlayed } : {}),
     })
     const reply = await askDj(
       directive,
-      userMessage
-        ? `${ctx.systemPrompt}${historyNote(weather)}\n\n---\n\n# User input\n\nThe listener just said: "${userMessage}"`
-        : ctx.systemPrompt,
+      `${ctx.systemPrompt}${historyNote(weather)}\n\n---\n\n# User input\n\nThe listener just said: "${userMessage}"`,
       false,
       () => {
-        if (userMessage && mine === turn) notify(601, '网络错误，请稍后再试')
+        if (mine === turn) notify(601, '网络错误，请稍后再试')
       },
     )
 
@@ -549,18 +537,17 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
     }
     if (!reply) {
       turnInFlight = false
-      // If this was a reply turn (user message in flight), drop the
-      // "thinking…" indicator so the UI doesn't hang on it.
-      if (mode === 'reply') hub.emit({ type: 'dj_thinking', on: false })
+      // Drop the "thinking…" indicator so the UI doesn't hang on it.
+      hub.emit({ type: 'dj_thinking', on: false })
       // Their message dropped the next song; choose one again.
       if (!upcoming && wanting && player.hasTrack) prepareNext()
-      if (!replyIfPending() && wanting) scheduleNextTurn(MIN_TURN_MS)
+      if (!replyIfPending() && wanting && !player.hasTrack) scheduleNextTurn(MIN_TURN_MS)
       return
     }
 
     // Set when searching itself failed, which is not the song being unavailable.
     let searchFailed = false
-    const want = userMessage ? reply.want : undefined
+    const want = reply.want
     let found: Found = { song: null, unavailable: false, others: [] }
     // None of the model's own suggestions can go on: not there, or disliked.
     // Nothing they named was refused, so licensing is not mentioned.
@@ -591,8 +578,8 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
     // Naming a song says they like it; a stand-in for it says nothing.
     if (want && nextSong && !found.unavailable) origins.set(nextSong, 'asked')
     // Only the listener is told; a pick of the DJ's own just goes unplayed.
-    const offline = userMessage !== null && searchFailed && !nextSong
-    const missing = userMessage !== null && found.unavailable && !offline
+    const offline = searchFailed && !nextSong
+    const missing = found.unavailable && !offline
     const asked = want ? `${want.artist || want.originalArtist}版《${want.title}》`.replace(/^版/, '') : ''
     if (reply.play.length > 0 && !nextSong) {
       console.warn(`[live] could not resolve any of: ${reply.play.map(label).join('; ')}`)
@@ -604,7 +591,7 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
       notify(600, `抱歉，该曲无版权/无法播放${asked ? `：${asked}` : ''}`)
     }
     // A song they asked for is introduced in full, like any other.
-    if (userMessage && nextSong && tryStartNextSong(nextSong, true)) {
+    if (nextSong && tryStartNextSong(nextSong, true)) {
       const wanted = wanting
       const intro = await currentIntro(nextSong, undefined, userMessage)
       if (stopped || !intro || mine !== turn) return
@@ -616,7 +603,7 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
         replyIfPending()
         return
       }
-      speakLine(intro.line, intro.voice, () => finishTurn(turnStart))
+      speakLine(intro.line, intro.voice, () => finishTurn())
       return
     }
 
@@ -627,7 +614,7 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
           ? 'Sorry, the network let me down. Ask me again in a moment.'
           : '抱歉，网络出错了，待会儿再点一次。'
         : SORRY.nothing(language, asked, found.others.length > 0)
-    } else if (userMessage && noneFit && !searchFailed) {
+    } else if (noneFit && !searchFailed) {
       reply.say =
         language === 'en'
           ? "I couldn't find anything fitting just now. Try asking another way."
@@ -638,28 +625,20 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
     // The language was switched while this was being made: make it again.
     if (language !== hub.getLanguage()) {
       pendingUserMessage ??= userMessage
-      finishTurn(turnStart)
+      finishTurn()
       return
     }
     if (voice) {
       console.log(`[live] tts ${voice.cached ? 'cached' : 'fresh'} ${voice.bytes}B -> ${voice.url}`)
     }
 
-    // Paused while this was being prepared: stay quiet unless they asked.
-    if (!wanting && mode !== 'reply') {
-      turnInFlight = false
-      replyIfPending()
-      return
-    }
-
-    // In reply mode, the listener explicitly asked — swap even mid-song.
-    const forceSwap = mode === 'reply'
-    const startedAtIntro = tryStartNextSong(nextSong, forceSwap)
+    // The listener asked, so the song is swapped even mid-song.
+    const startedAtIntro = tryStartNextSong(nextSong, true)
 
     speakLine(reply, voice, () => {
       // The line that announced this song is already on screen.
-      if (!startedAtIntro && tryStartNextSong(nextSong, forceSwap)) flushTrackCard()
-      finishTurn(turnStart)
+      if (!startedAtIntro && tryStartNextSong(nextSong, true)) flushTrackCard()
+      finishTurn()
     })
     // Under the line that introduces it.
     if (missing) showCard(found.others, asked, language)
@@ -901,7 +880,6 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
     if (stopped || turnInFlight) return
     turnInFlight = true
     const mine = ++turn
-    const turnStart = Date.now()
     const release = () => {
       turnInFlight = false
       hub.emit({ type: 'dj_thinking', on: false })
@@ -955,7 +933,7 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
       replyIfPending()
       return
     }
-    speakLine(intro.line, intro.voice, () => finishTurn(turnStart))
+    speakLine(intro.line, intro.voice, () => finishTurn())
   }
 
   // Skip: silence the old line and the old song at once, then put on the next.
@@ -1020,7 +998,6 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
       songId: next.id,
     })
     console.log(`[live] started: ${song.title} - ${song.artist}`)
-    keepQuiet = false
     prepareNext()
     return true
   }
