@@ -7,189 +7,157 @@
 > English · [中文](./README.zh.md)
 
 <p align="center">
-  <img src="./docs/screenshots/player.png" alt="Zendia player UI — late-night dark theme with retro LED clock, ON AIR badge, white Now Playing card, and chat-style DJ timeline" width="320">
+  <img src="./docs/screenshots/player.png" alt="Zendia: lyrics and player on the left, the conversation with the DJ on the right, with the line being spoken shown large beside its cover" width="800">
 </p>
 
-Personal AI radio: understands listening habits, plans voice segments, and speaks
-between songs like a lightweight DJ.
+<p align="center"><sub>The songs, artists, lyrics and covers in the screenshot are made-up demo data.</sub></p>
 
-## Architecture
+A personal AI radio station. A DJ picks songs from what you like, the hour, the
+weather and how you reacted before, says a few words about each, and plays it.
 
-Zendia is split into two apps:
+## What it does
 
-- `server/`: Node.js control plane, Express API, WebSocket stream, SQLite state,
-  Claude subprocess adapter, NetEase music lookup, and Fish Audio TTS cache. It
-  also plays the music and the DJ voice on the computer it runs on.
-- `web/`: Vite + React PWA that acts as the remote control: now playing, live
-  message timeline, play / skip / volume / like, and chat.
+- **Three songs to start with** — open the page and pick one.
+- **Spoken introductions** — a line at the start of each song (singer, work,
+  album, background), in Chinese or English, switched with the 中/EN button.
+- **Chat and requests** — just type.
+- **Learns from listening** — it records the time of day and weather each song
+  played in, and whether you heard it out or skipped it at once.
+- **Old and new in turn** — once the records hold songs you liked, one is
+  replayed, then a new one is picked.
+- **Heart and dislike** — ♥ also hearts the song on NetEase; ✕ skips it and the
+  DJ will not pick it again.
+- **Lyrics, up next, weather** — on the page; you can choose the city.
 
-Runtime flow:
+The page's own buttons and labels are in Chinese.
 
-```text
-context fragments -> Claude DJ contract -> { say, play[], reason, segue }
-  -> persist message
-  -> synthesize DJ voice
-  -> search NetEase through ncm-cli
-  -> play music (ncm-cli + mpv) and DJ voice (mpv) on this computer
-  -> stream message/song events to PWA over WebSocket
-```
+## A limit to know first
 
-## Music setup
+Zendia plays through the NetEase Cloud Music open platform, and **that interface
+can play fewer songs than the official NetEase app**. A song you can play in the
+app, even as a paying member, may not play here. The DJ passes over songs that
+cannot be played.
 
-Zendia plays music with the official NetEase command line tool, so it needs:
+## Install
 
-1. [mpv](https://mpv.io) on your `PATH`
-   (`winget install shinchiro.mpv`, or `brew install mpv`).
-2. `npm install -g @music163/ncm-cli`
-3. An app id and private key from the NetEase open platform, entered with
-   `ncm-cli configure`, then `ncm-cli login`.
+You need:
 
-Check it with `cd server && npm run ncm:smoke`. To give the DJ your liked songs
-as taste context, run `npm run ncm:likes`.
+1. [Node.js](https://nodejs.org)
+2. [mpv](https://mpv.io) on your `PATH`
+   (`winget install shinchiro.mpv`, or `brew install mpv`)
+3. The official NetEase command line tool: `npm install -g @music163/ncm-cli`.
+   Get an app id and private key from the NetEase open platform, enter them with
+   `ncm-cli configure`, then run `ncm-cli login`
+4. A language model: the local `claude` CLI, or any OpenAI-compatible API (see `server/.env.example`)
 
-## Development
-
-Run backend and frontend in two terminals:
-
-```bash
-cd server
-npm install
-npm run dev
-```
-
-```bash
-cd web
-npm install
-npm run dev
-```
-
-Defaults:
-
-- Server: `http://localhost:8910`
-- Web: `http://localhost:5173`
-- WebSocket: `/stream`
-- API snapshot: `/api/now`
-
-If port `8910` is busy, start the server with `PORT=xxxx npm run dev` and keep
-the Vite proxy setting aligned.
-
-## Production (one process)
-
-A single Node process serves both the PWA and the API/WS on one port. It listens
-on `127.0.0.1` only: the page controls this computer's speakers, so other
-devices cannot reach it.
+Then:
 
 ```bash
 npm run install:all
-cp server/.env.example server/.env   # then fill in a voice key (see below)
-npm run build                        # builds web → web/dist
+cp server/.env.example server/.env   # fill in as its comments describe
+npm run build
 npm start                            # open http://localhost:8910
 ```
 
-Opening the page offers three songs, chosen from your taste, the hour and the
-weather (one model call and a few searches, even if you never press anything).
-Only the one you pick is played (play takes the first); the other two are
-dropped, and so are all three if you ask for a song instead. Until something
-plays, a refresh shows the same three. Closing the page does not stop the music;
-stopping the server does. After pulling new code, run `npm run install:all` and
-`npm run build`, then restart the server.
+Optional: `cd server && npm run ncm:likes` copies your NetEase liked songs for
+the DJ to read.
 
-### Asking for a song
+After pulling new code, run `npm run install:all` and `npm run build` again and
+restart the server; refresh twice if the page still looks old.
 
-Type what you want. Name a singer and you get that singer's version (the studio
-one unless you ask for live); give only a title and you get the original. The DJ
-searches before speaking. If the version you asked for cannot be played,
-nothing is swapped in: the current song carries on and a card in the chat offers
-up to three songs that can be played (other recordings of it first, then other
-songs by that singer) and a box to write your own; what you pick plays at once.
-The card is described in [A2UI](https://a2ui.org) and drawn with
-`@a2ui/react`. The notice on the page has a code:
+## Using it
+
+The server listens on `127.0.0.1` only: the page controls this computer's
+speakers, so other devices cannot reach it. Music and the DJ voice play on this
+computer. Closing the page does not stop the music; stopping the server does.
+
+Opening the page makes one model call and a few searches to prepare the three
+opening songs, even if you press nothing. Only the one you pick is played (play
+takes the first); if you ask for a song instead, all three are dropped.
+
+## Errors
 
 | Code | Meaning |
 |---|---|
 | 600 | Not licensed, or cannot be played |
 | 601 | Network error (the model or the search could not be reached) |
 
-Using `ncm-cli` for something else while Zendia runs will take over its
-playback.
+## How songs are picked
 
-## LLM provider
+The model chooses the songs. It goes by:
 
-The DJ brain is pluggable. Pick the backend with `ZENDIA_LLM` in `server/.env`:
+- the DJ persona (`server/prompts/dj-persona.md`, yours to edit)
+- the `.md` / `.json` files in `server/user/`: your synced likes, songs you
+  hearted or disliked here, and any notes on your taste you write yourself
+- the time and weather, the last few messages, recently played songs
+- the listening records: under a similar hour and weather, which songs you heard
+  out and which you skipped within seconds
 
-- `claude-cli` (default) — talks to the locally installed `claude` CLI.
-  Best quality, but needs you to be able to run Claude Code on this machine.
-- `openai` — any service that speaks the OpenAI `/chat/completions` shape.
-  Good escape hatch when Claude isn't reachable: works with **DeepSeek**,
-  **通义千问 (Qwen)**, **Moonshot (Kimi)**, **Ollama** (local), or OpenAI itself.
+The app then searches NetEase for what the model named, and plays it only if the
+title and singer match, it can be played, it is not disliked and it was not just
+on. There are no built-in rules such as "slow songs when it rains"; that comes
+from your own records.
 
-For the openai provider, also set `OPENAI_BASE_URL`, `OPENAI_API_KEY`,
-`OPENAI_MODEL`. `server/.env.example` lists the common base URLs.
+With too few records (under 5 songs for some conditions) it widens to the same
+time of day, then to everything. "Liked" means hearted, heard to the end, or
+chosen by you; skipped within 30 seconds counts as not wanted.
 
-```bash
-# example: DeepSeek
-ZENDIA_LLM=openai
-OPENAI_BASE_URL=https://api.deepseek.com/v1
-OPENAI_API_KEY=sk-...
-OPENAI_MODEL=deepseek-chat
+> Note: in `server/user/` only those three generated files are ignored by git.
+> Notes you add yourself are tracked, so check before pushing.
+
+## DJ voice
+
+Volcengine or Fish Audio; if both are set, Volcengine is used. With neither,
+Zendia still runs and the DJ is text only.
+
+- **Volcengine**: console.volcengine.com/speech → API Key, set
+  `VOLC_TTS_API_KEY`.
+- **Fish Audio**: pick a voice in the [fish.audio](https://fish.audio) Voice
+  Library. Its page address looks like
+  `https://fish.audio/m/<id>/...?version=<model>`; put `<id>` in `FISH_VOICE_ID`
+  and `<model>` in `FISH_MODEL`.
+
+A change of language applies from the next song; the line being spoken finishes.
+
+## Weather and time
+
+Weather comes from [Open-Meteo](https://open-meteo.com), with no API key, and is
+refreshed every 10 minutes. The time is this computer's clock (choosing another
+city changes the weather, not the time). The weather location is taken from, in
+order:
+
+1. The city chosen on the page (click the weather line)
+2. `WEATHER_LAT` + `WEATHER_LON`
+3. Your public IP (`ipapi.co`), to city level
+4. If all fail, weather is left out
+
+Behind a VPN the automatic guess may be another city; pick yours on the page.
+Check it with `cd server && npm run weather:smoke`.
+
+## Data and privacy
+
+Listening records, the dislike list, the chosen city and the chat are kept in
+`server/state.db` on your computer; hearted and disliked songs are also written
+as text in `server/user/`. This leaves the computer:
+
+| Sent to | What |
+|---|---|
+| The language model you configured | persona, the contents of `server/user/`, time and weather, recent chat and songs, a summary of the listening records |
+| NetEase | searches, playback, hearts |
+| The voice service | what the DJ is going to say |
+| `ipapi.co` | your public IP (only with no chosen city and no coordinates) |
+| Open-Meteo | coordinates, city names you search |
+
+## Architecture
+
+- **`server/`** — Node.js: Express API, WebSocket, SQLite, model adapters,
+  NetEase search and playback, speech synthesis and its cache.
+- **`web/`** — the Vite + React page used as the remote control.
+
+```text
+persona + your files + time and weather + records → model → { say, play[], reason, segue }
+  → search NetEase and check the match
+  → synthesize the DJ voice
+  → play on this computer (ncm-cli + mpv)
+  → push to the page over WebSocket
 ```
-
-Smoke-test the selected provider end-to-end:
-
-```bash
-cd server && npm run llm:smoke
-```
-
-## Weather
-
-The DJ context block includes a current-conditions line so Claude can
-reference what's happening outside (e.g. "raining since lunch — let's keep
-it mellow"). Powered by [Open-Meteo](https://open-meteo.com) — no API key,
-free, global coverage. Cached for 10 minutes per process.
-
-Coordinate resolution priority:
-
-1. The city picked in the page (click the weather line), kept on this computer.
-2. `WEATHER_LAT` + `WEATHER_LON` env vars.
-3. Auto-detect via outbound IP geolocation (ipapi.co).
-   City-level accuracy, no setup needed.
-4. Skip — DJ just doesn't get a weather line.
-
-So out of the box, weather works without any config. Override only if
-auto-detect lands in the wrong city (VPN, ISP routing) or you want a
-specific spot:
-
-```bash
-WEATHER_LAT=39.91
-WEATHER_LON=116.40
-WEATHER_PLACE=Beijing   # optional label for the prompt
-```
-
-Smoke test:
-
-```bash
-cd server && npm run weather:smoke
-```
-
-## Environment
-
-Copy `server/.env.example` to `server/.env` and fill in local secrets:
-
-- `ZENDIA_LLM`: which LLM backend to run (`claude-cli` default, or `openai`).
-- `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL`: only when
-  `ZENDIA_LLM=openai`.
-- `WEATHER_LAT` / `WEATHER_LON` / `WEATHER_PLACE`: optional Open-Meteo
-  coordinates for the DJ weather line.
-- `ZENDIA_WEB_SEARCH`: `1` / `0` to turn the web search behind song
-  introductions on or off. By default it is on only for DeepSeek's own API.
-- `NCM_CLI_PATH`: optional path to ncm-cli's `dist/index.js` if it is not found.
-- `ZENDIA_MPV`: optional path to the mpv used for the DJ voice.
-- `VOLC_TTS_API_KEY`: Volcengine TTS 3.0 key for the DJ voice. Used when set.
-- `VOLC_TTS_VOICE` / `VOLC_TTS_VOICE_EN`: optional Volcengine 3.0 voice ids
-  for Chinese and English. The DJ speaks either; switch with the 中/EN button
-  in the player.
-- `FISH_API_KEY`: the alternative voice, used when no Volcengine key is set.
-- `FISH_VOICE_ID`: optional custom Fish Audio voice reference.
-- `FISH_MODEL`: optional Fish Audio model id.
-
-Do not commit `.env`. The file is gitignored because it contains account tokens.
