@@ -14,11 +14,15 @@ export type LlmResult = {
   raw?: unknown
   durationMs: number
   error?: string
+  /** Web searches the model ran, when the provider reports them. */
+  searches?: number
 }
 
 export type LlmOptions = {
   systemPrompt?: string
   timeoutMs?: number
+  /** Let the model look things up on the web, where the provider can. */
+  webSearch?: boolean
 }
 
 export type LlmProvider = {
@@ -156,6 +160,15 @@ function extractClaudeText(raw: unknown): string {
 //   - OpenAI itself OPENAI_BASE_URL=https://api.openai.com/v1       OPENAI_MODEL=gpt-4o-mini
 // API key is sent as `Authorization: Bearer <key>` (Ollama ignores it; pass any string).
 
+// Only DeepSeek's own address is known to take this tool; elsewhere the extra
+// field would fail the request. ZENDIA_WEB_SEARCH=1 or 0 overrides.
+function searchFields(baseUrl: string): object {
+  const setting = process.env.ZENDIA_WEB_SEARCH?.trim()
+  const on = setting ? setting !== '0' : /\/\/api\.deepseek\.com(\/|$)/.test(baseUrl)
+  // Plain search needs thinking off.
+  return on ? { thinking: { type: 'disabled' }, tools: [{ type: 'deepseek_web_search' }] } : {}
+}
+
 const openAiProvider: LlmProvider = {
   name: 'openai',
   async run(prompt, opts) {
@@ -179,7 +192,12 @@ const openAiProvider: LlmProvider = {
           'Content-Type': 'application/json',
           ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
         },
-        body: JSON.stringify({ model, messages, stream: false }),
+        body: JSON.stringify({
+          model,
+          messages,
+          stream: false,
+          ...(opts.webSearch && searchFields(baseUrl)),
+        }),
         signal: controller.signal,
       })
 
@@ -195,7 +213,9 @@ const openAiProvider: LlmProvider = {
 
       const raw = (await res.json()) as unknown
       const text = extractOpenAiText(raw)
-      return { ok: true, text, raw, durationMs }
+      const usage = (raw as { usage?: { server_tool_use?: { tool_search?: number } } }).usage
+      const searches = usage?.server_tool_use?.tool_search
+      return { ok: true, text, raw, durationMs: Date.now() - start, ...(searches && { searches }) }
     } catch (err) {
       const durationMs = Date.now() - start
       const e = err as Error

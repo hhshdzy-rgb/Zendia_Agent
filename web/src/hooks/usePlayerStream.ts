@@ -6,6 +6,7 @@ import type { ClientEvent, PlayerState } from '../types'
 const INITIAL: PlayerState = {
   sessionStartedAt: Date.now(),
   speaking: false,
+  language: 'zh',
   thinking: false,
   song: { title: '', artist: '', album: '', durationSec: 0, positionSec: 0 },
   player: { playing: false, volume: 1 },
@@ -64,6 +65,10 @@ function reduce(state: PlayerState, e: ServerEvent): PlayerState {
       }
     case 'weather':
       return { ...state, weather: e.weather }
+    case 'language':
+      return { ...state, language: e.language }
+    case 'picks':
+      return { ...state, picks: e.picks }
     case 'song':
       return {
         ...state,

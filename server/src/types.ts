@@ -39,6 +39,14 @@ export type WordTiming = {
   end: number
 }
 
+/** A song that started, shown as a cover card with the DJ's first line on it. */
+export type TrackCard = {
+  title: string
+  artist: string
+  album: string
+  coverUrl?: string
+}
+
 export type Message = {
   id: string
   ts: number
@@ -49,7 +57,18 @@ export type Message = {
   audioUrl?: string
   songId?: string
   wordTimings?: WordTiming[]
+  // Not stored in the database; lives as long as the server does.
+  track?: TrackCard
 }
+
+/** The songs offered to start with, before anything has played. */
+export type Picks = {
+  status: 'loading' | 'ready' | 'none'
+  songs: (TrackCard & { id: string })[]
+}
+
+/** The language the DJ speaks. */
+export type Language = 'zh' | 'en'
 
 export type WeatherSnapshot = {
   text: string
@@ -64,6 +83,8 @@ export type ServerEvent =
   | { type: 'lyrics'; lyrics: Lyrics }
   | { type: 'song_progress'; positionSec: number; durationSec: number }
   | { type: 'player'; player: PlayerStatus }
+  | { type: 'language'; language: Language }
+  | { type: 'picks'; picks: Picks }
   | { type: 'tts_state'; state: 'speaking' | 'idle' }
   // True the moment a user_message lands; false once the reply turn
   // emits tts_state='speaking' (or fails). Lets the UI show a
@@ -84,4 +105,6 @@ export type ClientEvent =
   | { type: 'user_message'; text: string; clientMsgId: string }
   | { type: 'like_song'; songId: string; liked: boolean }
   | { type: 'dislike_song'; songId: string; title?: string; artist?: string }
+  | { type: 'set_language'; language: Language }
+  | { type: 'play_pick'; id: string }
   | { type: 'ping' }

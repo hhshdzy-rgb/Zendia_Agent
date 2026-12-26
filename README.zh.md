@@ -78,12 +78,14 @@ npm run dev
 
 ```bash
 npm run install:all
-cp server/.env.example server/.env   # 然后填 FISH_API_KEY、FISH_VOICE_ID
+cp server/.env.example server/.env   # 然后填语音密钥(见下面的表)
 npm run build                        # build PWA → web/dist
 npm start                            # 浏览器打开 http://localhost:8910
 ```
 
-点播放后电台才开始出声。关掉网页音乐继续放,停掉服务音乐也停。更新代码后运行
+打开网页会按你的口味、时间和天气推荐三首歌(即使什么都不点,也会调一次模型、
+搜几次歌)。点哪首先放哪首,另外两首接着放;按播放键从第一首开始。刷新页面还是
+这三首,重启服务才换一批。选了歌电台才开始出声。关掉网页音乐继续放,停掉服务音乐也停。更新代码后运行
 `npm run install:all` 和 `npm run build`,再重启服务。
 
 Zendia 运行时如果在别处用 `ncm-cli` 放歌,两边会互相抢播放。
@@ -158,10 +160,14 @@ cd server && npm run weather:smoke
 | `OPENAI_MODEL` | `openai` 时必填 | 对应平台的模型名 |
 | `WEATHER_LAT` / `WEATHER_LON` | 可选 | Open-Meteo 经纬度,设了 DJ 就知道天气 |
 | `WEATHER_PLACE` | 可选 | 天气前缀文案,如 `Beijing`(只入 prompt) |
+| `ZENDIA_WEB_SEARCH` | 可选 | 写开场白前联网查资料:`1` 开 / `0` 关。默认只在接 DeepSeek 官方地址时开 |
 | `NCM_CLI_PATH` | 可选 | 找不到 ncm-cli 时,指向它的 `dist/index.js` |
 | `ZENDIA_MPV` | 可选 | DJ 语音用的 mpv 路径 |
-| `FISH_API_KEY` | 必填 | Fish Audio API key,DJ 声音合成需要 |
-| `FISH_VOICE_ID` | 可选 | DJ 用的英文 voice id |
+| `VOLC_TTS_API_KEY` | 二选一 | 火山豆包语音合成 3.0 的 API Key,填了就用火山 |
+| `VOLC_TTS_VOICE` | 可选 | 3.0 音色 id(要能说中文),中文音色,默认 `multi_female_zhixingnv_v3_uranus_bigtts`(知性女声) |
+| `VOLC_TTS_VOICE_EN` | 可选 | 英文音色,默认 `multi_female_lisa_v3_uranus_bigtts`(Lisa) |
+| `FISH_API_KEY` | 二选一 | Fish Audio API key,没填火山时用它 |
+| `FISH_VOICE_ID` | 可选 | DJ 用的中文 voice id |
 | `FISH_MODEL` | 可选 | voice 对应的模型(如 `s2-pro`),默认 `speech-1.6` |
 
 ### Fish voice 怎么拿
@@ -173,9 +179,12 @@ cd server && npm run weather:smoke
 
 ## DJ 语言
 
-DJ 永远说英文,不管你听的歌是哪种语言、不管你 chat 用什么语言。
-中文/日文/韩文歌名会被音译进英文叙述里("Jay Chou's Qing Tian, 2003"),
-TTS voice 不会去念 CJK 字符。
+DJ 可以说中文(普通话,默认)或英文,用播放栏的“中/EN”按钮切换,选择会记住。
+台词、聊天回复和音色一起换,不跟着你打字的语言变;界面文字不变。
+从下一首歌起用新语言:正在说的那句说完,这首歌不补播报、也不再主动插话。
+
+换歌时的开场白(中文约 150 字,英文约 90 个单词)讲歌手、作品、专辑和创作背景。用 DeepSeek 时会先联网搜索
+(DeepSeek 服务端执行,查不限定网站,所以不保证都来自官方来源);查不到的事不讲。
 
 ## 故障排查速查
 

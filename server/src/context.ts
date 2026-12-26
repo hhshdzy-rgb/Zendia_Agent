@@ -25,6 +25,8 @@ export type ContextInput = {
   userInput?: string
   trace?: string
   historyLimit?: number
+  /** Include the listener's own files (taste, routines, playlists). */
+  userCorpus?: boolean
 }
 
 export type ContextFragments = {
@@ -99,7 +101,7 @@ function formatRecentMessages(messages: Message[]): string {
 
 export function buildContext(input: ContextInput = {}): AssembledContext {
   const persona = readIfExists(PERSONA_PATH)
-  const userCorpus = readUserCorpus()
+  const userCorpus = input.userCorpus === false ? '' : readUserCorpus()
   const environment = formatEnvironment(input.environment)
   const recent = messagesRepo.recent(input.historyLimit ?? 5)
   const retrievedMemory = formatRecentMessages(recent)

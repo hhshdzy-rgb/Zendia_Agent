@@ -6,6 +6,7 @@ import LyricsPanel from '../components/LyricsPanel'
 import PlayerPanel from '../components/PlayerPanel'
 import MessageTimeline from '../components/MessageTimeline'
 import ChatInput from '../components/ChatInput'
+import StartPicks from '../components/StartPicks'
 import StationFooter from '../components/StationFooter'
 import { usePlayerStream } from '../hooks/usePlayerStream'
 import { positionAt } from '../lib/position'
@@ -93,6 +94,10 @@ export default function Player() {
         volume={player.volume}
         error={player.error}
         lyricsShown={lyricsShown}
+        language={state.language}
+        onToggleLanguage={() =>
+          send({ type: 'set_language', language: state.language === 'zh' ? 'en' : 'zh' })
+        }
         onTogglePlay={togglePlay}
         onSkip={skipSong}
         onToggleLike={toggleLike}
@@ -108,9 +113,7 @@ export default function Player() {
           onReplay={(message) => send({ type: 'replay', id: message.id })}
         >
           {notStarted && (
-            <button type="button" className="chat-start" onClick={togglePlay}>
-              开始
-            </button>
+            <StartPicks picks={state.picks} onPick={(id) => send({ type: 'play_pick', id })} />
           )}
           {!paused && state.messages.length === 0 && (
             <p className="chat-waiting">DJ 正在准备…</p>

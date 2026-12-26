@@ -81,12 +81,15 @@ devices cannot reach it.
 
 ```bash
 npm run install:all
-cp server/.env.example server/.env   # then fill in FISH_API_KEY, FISH_VOICE_ID
+cp server/.env.example server/.env   # then fill in a voice key (see below)
 npm run build                        # builds web → web/dist
 npm start                            # open http://localhost:8910
 ```
 
-Press play to start the station. Closing the page does not stop the music;
+Opening the page offers three songs, chosen from your taste, the hour and the
+weather (one model call and a few searches, even if you never press anything).
+Pick one and it plays, followed by the other two; play starts with the first.
+A refresh shows the same three. Closing the page does not stop the music;
 stopping the server does. After pulling new code, run `npm run install:all` and
 `npm run build`, then restart the server.
 
@@ -159,9 +162,15 @@ Copy `server/.env.example` to `server/.env` and fill in local secrets:
   `ZENDIA_LLM=openai`.
 - `WEATHER_LAT` / `WEATHER_LON` / `WEATHER_PLACE`: optional Open-Meteo
   coordinates for the DJ weather line.
+- `ZENDIA_WEB_SEARCH`: `1` / `0` to turn the web search behind song
+  introductions on or off. By default it is on only for DeepSeek's own API.
 - `NCM_CLI_PATH`: optional path to ncm-cli's `dist/index.js` if it is not found.
 - `ZENDIA_MPV`: optional path to the mpv used for the DJ voice.
-- `FISH_API_KEY`: required for DJ voice synthesis.
+- `VOLC_TTS_API_KEY`: Volcengine TTS 3.0 key for the DJ voice. Used when set.
+- `VOLC_TTS_VOICE` / `VOLC_TTS_VOICE_EN`: optional Volcengine 3.0 voice ids
+  for Chinese and English. The DJ speaks either; switch with the 中/EN button
+  in the player.
+- `FISH_API_KEY`: the alternative voice, used when no Volcengine key is set.
 - `FISH_VOICE_ID`: optional custom Fish Audio voice reference.
 - `FISH_MODEL`: optional Fish Audio model id.
 

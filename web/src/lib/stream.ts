@@ -1,4 +1,4 @@
-import type { ClientEvent, Lyrics, Message, PlayerStatus, Song, WeatherSnapshot } from '../types'
+import type { ClientEvent, Language, Lyrics, Message, Picks, PlayerStatus, Song, WeatherSnapshot } from '../types'
 
 export type ServerEvent =
   | { type: 'hello'; sessionStartedAt: number; weather?: WeatherSnapshot }
@@ -6,6 +6,8 @@ export type ServerEvent =
   | { type: 'lyrics'; lyrics: Lyrics }
   | { type: 'song_progress'; positionSec: number; durationSec: number }
   | { type: 'player'; player: PlayerStatus }
+  | { type: 'language'; language: Language }
+  | { type: 'picks'; picks: Picks }
   | { type: 'tts_state'; state: 'speaking' | 'idle' }
   | { type: 'dj_thinking'; on: boolean }
   | { type: 'message_new'; message: Message }

@@ -103,6 +103,25 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_messages_session_time ON messages (ts);
 `)
 
+db.exec(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`)
+
+const settingStmts = {
+  get: db.prepare(`SELECT value FROM settings WHERE key = @key`),
+  set: db.prepare(`
+    INSERT INTO settings (key, value) VALUES (@key, @value)
+    ON CONFLICT (key) DO UPDATE SET value = excluded.value
+  `),
+}
+
+export const settingsRepo = {
+  get(key: string): string | undefined {
+    return (settingStmts.get.get({ key }) as { value: string } | undefined)?.value
+  },
+  set(key: string, value: string): void {
+    settingStmts.set.run({ key, value })
+  },
+}
+
 const stmts = {
   insert: db.prepare(`
     INSERT OR IGNORE INTO messages (

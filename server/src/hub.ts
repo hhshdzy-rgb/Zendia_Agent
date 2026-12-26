@@ -2,12 +2,14 @@ import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { WebSocket } from 'ws'
-import { messagesRepo } from './db.js'
+import { messagesRepo, settingsRepo } from './db.js'
 import { isSongId, setSongLiked } from './ncm.js'
 import type {
   ClientEvent,
+  Language,
   Lyrics,
   Message,
+  Picks,
   PlayerStatus,
   ServerEvent,
   Song,
@@ -15,7 +17,10 @@ import type {
 } from './types.js'
 
 // Playback requests from the web page, carried out by the DJ loop.
-export type Control = Extract<ClientEvent, { type: 'set_playing' | 'set_volume' | 'replay' }>
+export type Control = Extract<
+  ClientEvent,
+  { type: 'set_playing' | 'set_volume' | 'replay' | 'set_language' | 'play_pick' }
+>
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const SERVER_ROOT = path.resolve(__dirname, '..')
@@ -32,7 +37,9 @@ export class Hub {
   readonly sessionStartedAt = Date.now()
   private song: Song | null = null
   private lyrics: Lyrics | null = null
+  private picks: Picks | null = null
   private speaking = false
+  private language: Language = settingsRepo.get('language') === 'en' ? 'en' : 'zh'
   private player: PlayerStatus = { playing: false, volume: 1 }
   private messages: Message[] = []
   private clients = new Set<WebSocket>()
@@ -43,9 +50,14 @@ export class Hub {
   private songEndedListeners = new Set<() => void>()
   private userMessageListeners = new Set<(text: string) => void>()
   private controlListeners = new Set<(control: Control) => void>()
+  private listenerJoinedListeners = new Set<() => void>()
   // Trim absurdly long inputs so a single user can't blow up token budget
   // or the prompt size in one go.
   private static readonly MAX_USER_MESSAGE_CHARS = 1000
+
+  getLanguage(): Language {
+    return this.language
+  }
 
   findMessage(id: string): Message | undefined {
     return this.messages.find((m) => m.id === id)
@@ -69,6 +81,14 @@ export class Hub {
     }
   }
 
+  // Someone opened the page.
+  onListenerJoined(fn: () => void): () => void {
+    this.listenerJoinedListeners.add(fn)
+    return () => {
+      this.listenerJoinedListeners.delete(fn)
+    }
+  }
+
   // The current song is over (finished, or the listener wants another).
   requestHandoff(reason: 'ended' | 'skip'): void {
     this.handoffReason = reason
@@ -88,10 +108,18 @@ export class Hub {
     switch (event.type) {
       case 'set_playing':
       case 'replay':
+      case 'play_pick':
         this.controlListeners.forEach((fn) => fn(event))
         return
       case 'set_volume':
         if (!Number.isFinite(event.volume)) return
+        this.controlListeners.forEach((fn) => fn(event))
+        return
+      case 'set_language':
+        if (event.language !== 'zh' && event.language !== 'en') return
+        if (event.language === this.language) return
+        settingsRepo.set('language', event.language)
+        this.emit({ type: 'language', language: event.language })
         this.controlListeners.forEach((fn) => fn(event))
         return
       case 'skip_song':
@@ -155,7 +183,7 @@ export class Hub {
         )
         // Trigger a fast skip if it's the currently-playing track. Same
         // path the Skip button uses, so the live loop does the right thing
-        // (fastSkipNow → speakSkipIntro).
+        // (skipToNext → introduceNext).
         if (this.song?.id === songId) this.requestHandoff('skip')
         return
       }
@@ -230,6 +258,7 @@ export class Hub {
     this.sendSnapshot(ws)
     ws.on('close', () => this.clients.delete(ws))
     ws.on('error', () => this.clients.delete(ws))
+    this.listenerJoinedListeners.forEach((fn) => fn())
   }
 
   setWeather(snapshot: WeatherSnapshot): void {
@@ -249,6 +278,8 @@ export class Hub {
     if (this.song) send({ type: 'song', song: this.song })
     if (this.lyrics) send({ type: 'lyrics', lyrics: this.lyrics })
     send({ type: 'player', player: this.player })
+    send({ type: 'language', language: this.language })
+    if (this.picks) send({ type: 'picks', picks: this.picks })
     for (const message of this.messages) {
       send({ type: 'message_new', message })
     }
@@ -275,6 +306,12 @@ export class Hub {
       case 'player':
         this.player = event.player
         return
+      case 'language':
+        this.language = event.language
+        return
+      case 'picks':
+        this.picks = event.picks
+        return
       case 'tts_state':
         this.speaking = event.state === 'speaking'
         // Once the DJ actually starts speaking, the thinking spinner
@@ -290,7 +327,9 @@ export class Hub {
         if (this.messages.length > HISTORY_LIMIT) {
           this.messages.splice(0, this.messages.length - HISTORY_LIMIT)
         }
-        messagesRepo.insert(event.message)
+        // A card on its own carries no words; keep it out of the history the
+        // model reads. The song itself is recorded where it is started.
+        if (event.message.text) messagesRepo.insert(event.message)
         return
       }
       case 'message_word': {

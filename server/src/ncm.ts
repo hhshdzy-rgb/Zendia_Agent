@@ -21,6 +21,7 @@ export type NcmSong = {
   artists: string[]
   album: string
   durationSec: number
+  coverUrl?: string
 }
 
 export type NcmPlaylist = {
@@ -130,11 +131,27 @@ type RawSong = {
   album?: { name?: string }
   visible?: boolean
   playFlag?: boolean
+  coverImgUrl?: string
 }
 
 // NetEase also lists songs that cannot be played through this API.
 function isPlayable(song: RawSong): boolean {
   return song.visible !== false && song.playFlag !== false
+}
+
+// The web page loads covers straight from NetEase's image servers: over HTTPS,
+// scaled down (the originals run to megabytes), and from nowhere else.
+function toCoverUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  try {
+    const url = new URL(raw)
+    if (!url.hostname.endsWith('.music.126.net')) return undefined
+    url.protocol = 'https:'
+    url.search = '?param=300y300'
+    return url.href
+  } catch {
+    return undefined
+  }
 }
 
 function toSongs(raw: unknown): NcmSong[] {
@@ -150,6 +167,7 @@ function toSongs(raw: unknown): NcmSong[] {
         artists: artists.map((a) => a.name ?? '').filter(Boolean),
         album: song.album?.name ?? '',
         durationSec: Math.round((song.duration ?? 0) / 1000),
+        coverUrl: toCoverUrl(song.coverImgUrl),
       },
     ]
   })

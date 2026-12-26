@@ -1,6 +1,10 @@
 // Music playback on this computer. ncm-cli drives mpv; this class remembers
-// what we asked for and polls the CLI to find out when a track is over.
+// what we asked for and polls the CLI to find out when a track is over. Pause
+// and volume skip the CLI and go to mpv itself, so the buttons answer at once.
+// A track that loads nothing gets one more try in a freshly started player.
 
+import { restartNcmPlayer } from './daemon.js'
+import { isMpvIdle, setMpvProperty } from './mpv.js'
 import {
   getPlaybackState,
   NcmError,
@@ -17,12 +21,15 @@ const POLL_MS = 2000
 const START_POLL_MS = 500
 // A track that never reaches "playing" within this window has failed to start.
 const START_TIMEOUT_MS = 15_000
+// With nothing loaded after this long, the player is restarted.
+const STUCK_AFTER_MS = 6000
 const DUCK_RATIO = 0.25
 
 type Track = {
   song: Pick<NcmSong, 'id' | 'originalId'>
   startedAt: number
   heard: boolean
+  retried: boolean
 }
 
 export type PlayerEvents = {
@@ -45,8 +52,7 @@ export class Player {
   private pollTimer: ReturnType<typeof setTimeout> | null = null
   private closed = false
   private volumeQueued = false
-  // Playback commands run one at a time so that, for example, a quick
-  // pause/play pair cannot reach mpv in the wrong order.
+  // ncm-cli commands run one at a time so they cannot overtake each other.
   private queue: Promise<unknown> = Promise.resolve()
 
   constructor(private readonly events: PlayerEvents) {}
@@ -70,21 +76,45 @@ export class Player {
     return result
   }
 
+  private get level(): number {
+    return Math.round(this.userVolume * (this.ducked ? DUCK_RATIO : 1) * 100)
+  }
+
   // ncm-cli rejects `volume` until the track is actually playing, so this does
   // nothing before then; the first poll that hears the track calls it again.
-  private async applyVolume(): Promise<void> {
+  private async applyCliVolume(): Promise<void> {
     if (!this.track?.heard) return
-    const level = this.userVolume * (this.ducked ? DUCK_RATIO : 1)
     try {
-      await setPlaybackVolume(level * 100)
+      await setPlaybackVolume(this.level)
     } catch (err) {
       console.warn('[player] could not set volume:', (err as Error).message)
     }
   }
 
+  private async changeVolume(): Promise<void> {
+    if (!this.track || (await setMpvProperty('volume', this.level))) return
+    // Dragging the slider sends many values; one queued command reads the last.
+    if (this.volumeQueued) return
+    this.volumeQueued = true
+    await this.run(() => {
+      this.volumeQueued = false
+      return this.applyCliVolume()
+    })
+  }
+
+  private async changePause(paused: boolean): Promise<void> {
+    const viaCli = paused ? pausePlayback : resumePlayback
+    try {
+      if (!(await setMpvProperty('pause', paused))) await this.run(viaCli)
+      if (!paused) this.schedulePoll()
+    } catch (err) {
+      this.events.onError(asNcmError(err))
+    }
+  }
+
   /** Replace whatever is playing. Resolves false if the CLI refused. */
   play(song: Pick<NcmSong, 'id' | 'originalId'>): Promise<boolean> {
-    const track: Track = { song, startedAt: Date.now(), heard: false }
+    const track: Track = { song, startedAt: Date.now(), heard: false, retried: false }
     this.track = track
     this.paused = false
     this.events.onChange()
@@ -94,6 +124,8 @@ export class Player {
         // `stop` first: it clears the CLI's queue so tracks do not pile up.
         await stopPlayback()
         await playSong(song)
+        // mpv keeps its pause switch from one track to the next.
+        if (!this.paused) await setMpvProperty('pause', false)
         track.startedAt = Date.now()
         this.schedulePoll()
         return true
@@ -110,13 +142,7 @@ export class Player {
     if (!this.track || this.paused) return Promise.resolve()
     this.paused = true
     this.events.onChange()
-    return this.run(async () => {
-      try {
-        await pausePlayback()
-      } catch (err) {
-        this.events.onError(asNcmError(err))
-      }
-    })
+    return this.changePause(true)
   }
 
   resume(): Promise<void> {
@@ -125,14 +151,7 @@ export class Player {
     this.track.startedAt = Date.now()
     this.track.heard = false
     this.events.onChange()
-    return this.run(async () => {
-      try {
-        await resumePlayback()
-        this.schedulePoll()
-      } catch (err) {
-        this.events.onError(asNcmError(err))
-      }
-    })
+    return this.changePause(false)
   }
 
   stop(): Promise<void> {
@@ -152,20 +171,13 @@ export class Player {
   setVolume(volume: number): Promise<void> {
     this.userVolume = Math.min(1, Math.max(0, volume))
     this.events.onChange()
-    // Dragging the slider sends many values; one queued command reads the last.
-    if (!this.track || this.volumeQueued) return Promise.resolve()
-    this.volumeQueued = true
-    return this.run(() => {
-      this.volumeQueued = false
-      return this.applyVolume()
-    })
+    return this.changeVolume()
   }
 
   duck(on: boolean): Promise<void> {
     if (this.ducked === on) return Promise.resolve()
     this.ducked = on
-    if (!this.track) return Promise.resolve()
-    return this.run(() => this.applyVolume())
+    return this.changeVolume()
   }
 
   async close(): Promise<void> {
@@ -211,7 +223,7 @@ export class Player {
       if (state.status === 'playing') {
         track.heard = true
         try {
-          await pausePlayback()
+          if (!(await setMpvProperty('pause', true))) await pausePlayback()
         } catch (err) {
           this.events.onError(asNcmError(err))
         }
@@ -224,7 +236,7 @@ export class Player {
     if (state.status === 'playing') {
       if (!track.heard) {
         track.heard = true
-        await this.applyVolume()
+        if (!(await setMpvProperty('volume', this.level))) await this.applyCliVolume()
         if (this.track !== track || this.paused) return
       }
       this.events.onProgress(state.position, state.duration)
@@ -245,7 +257,28 @@ export class Player {
       this.events.onChange()
       this.events.onError(new NcmError('歌曲没有开始播放。', false))
       return
+    } else if (!track.retried && Date.now() - track.startedAt > STUCK_AFTER_MS) {
+      await this.retryIfStuck(track)
     }
     this.schedulePoll()
+  }
+
+  // Most likely the player still holds a play link that has expired. Runs inside
+  // the command queue, so a newer `play` waits until this is done.
+  private async retryIfStuck(track: Track): Promise<void> {
+    const wanted = () => this.track === track && !this.paused && !this.closed
+    if (!(await isMpvIdle()) || !wanted()) return
+    track.retried = true
+    console.warn('[player] nothing loaded; restarting the player and trying once more')
+    try {
+      await restartNcmPlayer()
+      // Skipped meanwhile: the queued `play` takes over. Paused: the poll holds it.
+      if (this.track !== track || this.closed) return
+      await stopPlayback()
+      await playSong(track.song)
+      track.startedAt = Date.now()
+    } catch (err) {
+      console.warn('[player] retry failed:', (err as Error).message)
+    }
   }
 }

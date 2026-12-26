@@ -1,4 +1,5 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, type ReactNode } from 'react'
+import SongCard from './SongCard'
 import { formatMessageClock } from '../lib/format'
 import type { Message } from '../types'
 
@@ -59,40 +60,46 @@ export default function MessageTimeline({
     <div ref={scrollRef} className="message-timeline" onScroll={handleScroll}>
       <div ref={listRef} className="message-list">
         {messages.map((m) => {
+          // A song that started without a DJ line to go with it.
+          if (!m.text && m.track) return <SongCard key={m.id} track={m.track} />
+
           const isUser = m.type === 'user_chat'
           const author = isUser ? '你' : 'Zendia'
           const variantClass = isUser ? 'message-user-chat' : 'message-dj-say'
 
           return (
-            <article key={m.id} className={`message message-${m.status} ${variantClass}`}>
-              {!isUser && (
-                <div className="message-avatar" aria-hidden="true">
-                  Z
+            <Fragment key={m.id}>
+              <article className={`message message-${m.status} ${variantClass}`}>
+                {!isUser && (
+                  <div className="message-avatar" aria-hidden="true">
+                    Z
+                  </div>
+                )}
+                <div className="message-content">
+                  <header className="message-meta">
+                    <span className="message-author">{author}</span>
+                    <span className="message-dot">/</span>
+                    <span className="message-ts mono">
+                      {formatMessageClock(sessionStartedAt, m.ts)}
+                    </span>
+                    {!isUser && m.audioUrl && onReplay && (
+                      <button
+                        type="button"
+                        className="message-replay pixel"
+                        onClick={() => onReplay(m)}
+                        aria-label="Replay this message"
+                        title="Replay"
+                      >
+                        <ReplayIcon />
+                        REPLAY
+                      </button>
+                    )}
+                  </header>
+                  <p className="message-body">{m.text}</p>
                 </div>
-              )}
-              <div className="message-content">
-                <header className="message-meta">
-                  <span className="message-author">{author}</span>
-                  <span className="message-dot">/</span>
-                  <span className="message-ts mono">
-                    {formatMessageClock(sessionStartedAt, m.ts)}
-                  </span>
-                  {!isUser && m.audioUrl && onReplay && (
-                    <button
-                      type="button"
-                      className="message-replay pixel"
-                      onClick={() => onReplay(m)}
-                      aria-label="Replay this message"
-                      title="Replay"
-                    >
-                      <ReplayIcon />
-                      REPLAY
-                    </button>
-                  )}
-                </header>
-                <p className="message-body">{m.text}</p>
-              </div>
-            </article>
+              </article>
+              {m.track && <SongCard track={m.track} />}
+            </Fragment>
           )
         })}
         {children}

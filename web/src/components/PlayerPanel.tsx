@@ -1,5 +1,5 @@
 import { formatTime } from '../lib/format'
-import type { Song } from '../types'
+import type { Language, Song } from '../types'
 
 type Props = {
   song: Song
@@ -11,6 +11,9 @@ type Props = {
   volume: number
   error?: string
   lyricsShown: boolean
+  /** The language the DJ speaks. */
+  language: Language
+  onToggleLanguage: () => void
   onTogglePlay: () => void
   onSkip: () => void
   onToggleLike: () => void
@@ -27,6 +30,8 @@ export default function PlayerPanel({
   volume,
   error,
   lyricsShown,
+  language,
+  onToggleLanguage,
   onTogglePlay,
   onSkip,
   onToggleLike,
@@ -109,6 +114,16 @@ export default function PlayerPanel({
             aria-label="Volume"
           />
         </div>
+        <button
+          type="button"
+          className="ctl lang-toggle"
+          aria-label={language === 'zh' ? 'DJ 说中文，点击换成英文' : 'DJ 说英文，点击换成中文'}
+          title={language === 'zh' ? 'DJ 说中文，点击换成英文' : 'DJ 说英文，点击换成中文'}
+          onClick={onToggleLanguage}
+        >
+          <span className={language === 'zh' ? 'is-on' : ''}>中</span>/
+          <span className={language === 'en' ? 'is-on' : ''}>EN</span>
+        </button>
         <button
           type="button"
           className="ctl lyrics-toggle"
