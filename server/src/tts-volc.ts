@@ -6,8 +6,14 @@ import 'dotenv/config'
 
 export const VOLC_API_KEY = process.env.VOLC_TTS_API_KEY?.trim() || undefined
 export const VOLC_VOICES = {
-  zh: process.env.VOLC_TTS_VOICE?.trim() || 'multi_female_zhixingnv_v3_uranus_bigtts',
+  zh: process.env.VOLC_TTS_VOICE?.trim() || 'multi_female_liuchangnv_v3_uranus_bigtts',
   en: process.env.VOLC_TTS_VOICE_EN?.trim() || 'multi_female_lisa_v3_uranus_bigtts',
+}
+// How to say it, in words the model follows. Without this the Chinese voice
+// reads like an announcer.
+export const VOLC_STYLES: { zh: string[]; en: string[] } = {
+  zh: ['像跟朋友聊天那样说话，自然、放松、口语化，语速稍慢，该停顿就停顿，不要播音腔'],
+  en: [],
 }
 export const VOLC_MODEL = 'doubao-seed-tts-3.0'
 export const VOLC_KBPS = 160
@@ -45,7 +51,11 @@ async function* lines(body: ReadableStream<Uint8Array>): AsyncGenerator<string> 
   yield rest + decoder.decode()
 }
 
-export async function synthesizeVolc(text: string, voice: string): Promise<Buffer> {
+export async function synthesizeVolc(
+  text: string,
+  voice: string,
+  instructions: string[] = [],
+): Promise<Buffer> {
   const res = await fetch(`${BASE_URL}/${encodeURIComponent(voice)}/streaming`, {
     method: 'POST',
     headers: {
@@ -58,6 +68,7 @@ export async function synthesizeVolc(text: string, voice: string): Promise<Buffe
       output_format: { format: 'mp3', sample_rate: 24000, bit_rate: VOLC_KBPS * 1000 },
       // Otherwise "[Remastered]" in a title is taken as an acting direction.
       enable_inline_tag: false,
+      ...(instructions.length && { voice_settings: { instructions } }),
     }),
     signal: AbortSignal.timeout(TIMEOUT_MS),
   })

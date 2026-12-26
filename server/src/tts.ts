@@ -5,11 +5,18 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { encode } from '@msgpack/msgpack'
 import type { Language, WordTiming } from './types.js'
-import { VOLC_API_KEY, VOLC_MODEL, VOLC_VOICES, synthesizeVolc, VOLC_KBPS } from './tts-volc.js'
+import {
+  VOLC_API_KEY,
+  VOLC_KBPS,
+  VOLC_MODEL,
+  VOLC_STYLES,
+  VOLC_VOICES,
+  synthesizeVolc,
+} from './tts-volc.js'
 
 // TTS pipeline — Volcengine or Fish Audio, plus an on-disk cache.
 // Volcengine is used when VOLC_TTS_API_KEY is set, Fish Audio otherwise.
-// Same text + voice + model always hits the cache, so repeats are free and fast.
+// Same text + voice + model + style always hits the cache, so repeats are free and fast.
 // The architecture施工图 names this layer cache/tts/<hash>.mp3 → /tts/<hash>;
 // commit 2 will wire the static-serve side.
 
@@ -104,8 +111,15 @@ export async function synthesize(text: string, language: Language): Promise<Synt
   if (!VOLC_API_KEY && !FISH_API_KEY) return null
   if (!text.trim()) return null
 
+  const style = VOLC_STYLES[language]
   const provider = VOLC_API_KEY
-    ? { voice: VOLC_VOICES[language], model: VOLC_MODEL, kbps: VOLC_KBPS, run: synthesizeVolc }
+    ? {
+        voice: VOLC_VOICES[language],
+        // Part of the cache key, so that a new style means new audio.
+        model: [VOLC_MODEL, ...style].join('|'),
+        kbps: VOLC_KBPS,
+        run: (t: string, v: string) => synthesizeVolc(t, v, style),
+      }
     : { voice: FISH_VOICES[language], model: FISH_MODELS[language], kbps: FISH_KBPS, run: synthesizeFish }
   const { kbps } = provider
   const hash = hashKey(text, provider.voice, provider.model)
