@@ -24,6 +24,13 @@ export type NcmSong = {
   coverUrl?: string
 }
 
+/** A search result as listed, whether or not it can be played. */
+export type CatalogSong = NcmSong & {
+  playable: boolean
+  /** 1 original, 2 cover, 0 or absent unknown. */
+  originCoverType?: number
+}
+
 export type NcmPlaylist = {
   id: string
   name: string
@@ -132,6 +139,7 @@ type RawSong = {
   visible?: boolean
   playFlag?: boolean
   coverImgUrl?: string
+  originCoverType?: number
 }
 
 // NetEase also lists songs that cannot be played through this API.
@@ -176,6 +184,20 @@ function toSongs(raw: unknown): NcmSong[] {
 // `--userInput` is a note NetEase asks callers to attach. It stays a fixed
 // phrase so listener chat is never sent along.
 export async function searchSong(keyword: string, limit = 5): Promise<NcmSong[]> {
+  return toSongs((await searchRecords(keyword, limit)).filter(isPlayable))
+}
+
+export async function searchCatalog(keyword: string, limit = 20): Promise<CatalogSong[]> {
+  return (await searchRecords(keyword, limit)).flatMap((raw) =>
+    toSongs([raw]).map((song) => ({
+      ...song,
+      playable: isPlayable(raw),
+      originCoverType: raw.originCoverType,
+    })),
+  )
+}
+
+async function searchRecords(keyword: string, limit: number): Promise<RawSong[]> {
   const res = await runCli([
     'search',
     'song',
@@ -187,7 +209,7 @@ export async function searchSong(keyword: string, limit = 5): Promise<NcmSong[]>
     '电台搜歌',
   ])
   const records = (res.data as { records?: unknown } | undefined)?.records
-  return toSongs(Array.isArray(records) ? (records as RawSong[]).filter(isPlayable) : [])
+  return Array.isArray(records) ? (records as RawSong[]) : []
 }
 
 const LRC_STAMP = /\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]/g

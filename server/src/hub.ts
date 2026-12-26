@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { WebSocket } from 'ws'
-import { messagesRepo, settingsRepo } from './db.js'
+import { dislikedRepo, messagesRepo, playsRepo, settingsRepo } from './db.js'
 import { isSongId, setSongLiked } from './ncm.js'
 import type {
   ClientEvent,
@@ -19,7 +19,15 @@ import type {
 // Playback requests from the web page, carried out by the DJ loop.
 export type Control = Extract<
   ClientEvent,
-  { type: 'set_playing' | 'set_volume' | 'replay' | 'set_language' | 'play_pick' }
+  {
+    type:
+      | 'set_playing'
+      | 'set_volume'
+      | 'replay'
+      | 'set_language'
+      | 'play_pick'
+      | 'a2ui_action'
+  }
 >
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -47,6 +55,7 @@ export class Hub {
   private handoffReason: 'ended' | 'skip' | null = null
   private thinking = false
   private weather: WeatherSnapshot | null = null
+  private nextSong: { title: string | null } | null = null
   private songEndedListeners = new Set<() => void>()
   private userMessageListeners = new Set<(text: string) => void>()
   private controlListeners = new Set<(control: Control) => void>()
@@ -111,6 +120,10 @@ export class Hub {
       case 'play_pick':
         this.controlListeners.forEach((fn) => fn(event))
         return
+      case 'a2ui_action':
+        if (typeof event.action?.name !== 'string') return
+        this.controlListeners.forEach((fn) => fn(event))
+        return
       case 'set_volume':
         if (!Number.isFinite(event.volume)) return
         this.controlListeners.forEach((fn) => fn(event))
@@ -161,6 +174,7 @@ export class Hub {
         if (liked && this.song?.id === songId) {
           this.appendLearnedLike(this.song.title, this.song.artist)
         }
+        playsRepo.setLiked(songId, liked)
         setSongLiked(songId, liked)
           .then(() => console.log(`[hub] NCM like(${songId}, ${liked}) ok`))
           .catch((err) => {
@@ -171,16 +185,23 @@ export class Hub {
       case 'dislike_song': {
         const { songId, title, artist } = event
         if (!isSongId(songId)) return
-        // Persist as a strong negative signal in the user corpus so the
-        // model stops recommending it. Resolve title/artist from current
-        // song if the client didn't include them.
+        // The database is what keeps the DJ from picking it again; the line in
+        // the user corpus only tells the model. Resolve title/artist from
+        // current song if the client didn't include them.
         const fallbackTitle = this.song?.id === songId ? this.song.title : 'unknown'
         const fallbackArtist = this.song?.id === songId ? this.song.artist : 'unknown'
-        this.appendDislike(
+        const disliked = {
           songId,
-          (title?.trim() || fallbackTitle) ?? 'unknown',
-          (artist?.trim() || fallbackArtist) ?? 'unknown',
-        )
+          title: (title?.trim() || fallbackTitle) ?? 'unknown',
+          artist: (artist?.trim() || fallbackArtist) ?? 'unknown',
+        }
+        // Must be stored before the skip below chooses the next song.
+        try {
+          dislikedRepo.add(disliked)
+        } catch (err) {
+          console.warn('[hub] failed to store disliked:', (err as Error).message)
+        }
+        this.appendDislike(songId, disliked.title, disliked.artist)
         // Trigger a fast skip if it's the currently-playing track. Same
         // path the Skip button uses, so the live loop does the right thing
         // (skipToNext → introduceNext).
@@ -261,8 +282,14 @@ export class Hub {
     this.listenerJoinedListeners.forEach((fn) => fn())
   }
 
-  setWeather(snapshot: WeatherSnapshot): void {
-    this.weather = snapshot
+  setNextSong(next: { title: string | null } | null): void {
+    this.nextSong = next
+    this.emit({ type: 'next_song', next })
+  }
+
+  // Undefined takes the line away: nothing is known about where they are now.
+  setWeather(snapshot: WeatherSnapshot | undefined): void {
+    this.weather = snapshot ?? null
     this.emit({ type: 'weather', weather: snapshot })
   }
 
@@ -280,6 +307,8 @@ export class Hub {
     send({ type: 'player', player: this.player })
     send({ type: 'language', language: this.language })
     if (this.picks) send({ type: 'picks', picks: this.picks })
+    // Always sent: a page that was open before a restart drops what it had.
+    send({ type: 'next_song', next: this.nextSong })
     for (const message of this.messages) {
       send({ type: 'message_new', message })
     }
@@ -350,10 +379,18 @@ export class Hub {
         }
         return
       }
+      case 'message_a2ui': {
+        const idx = this.messages.findIndex((m) => m.id === event.id)
+        if (idx >= 0) {
+          const message = this.messages[idx]!
+          this.messages[idx] = { ...message, a2ui: [...(message.a2ui ?? []), ...event.messages] }
+        }
+        return
+      }
       case 'hello':
         return
       case 'weather':
-        this.weather = event.weather
+        this.weather = event.weather ?? null
         return
     }
   }

@@ -1,14 +1,19 @@
+import { randomUUID } from 'node:crypto'
+import { isDisliked } from '../blocklist.js'
 import { runLlm } from '../llm.js'
 import { buildContext } from '../context.js'
 import { buildDjDirective, parseDjReply, type DjReply } from '../dj-contract.js'
 import type { Control, Hub } from '../hub.js'
 import { getLyrics, NcmError, searchSong, type NcmSong } from '../ncm.js'
 import { Player } from '../player.js'
+import { buildCard, closeCard as closedCard, type CardStatus } from '../choice-card.js'
+import { findRequested, matchPick, type Found, type SongPick } from '../song-request.js'
 import { cachedClipPath, synthesize, type SynthResult } from '../tts.js'
-import type { Language, Song, TrackCard } from '../types.js'
+import type { A2uiAction, Language, Song, TrackCard } from '../types.js'
 import { playVoice, type VoiceClip } from '../voice.js'
 import { getWeather } from '../weather.js'
-import { messagesRepo } from '../db.js'
+import { messagesRepo, playsRepo, type PlayOutcome, type PlaySource } from '../db.js'
+import { historyNote, recallSong, skyOf, slotOf } from '../history.js'
 
 // Live DJ runtime:
 // 1. build context + directive
@@ -19,9 +24,23 @@ import { messagesRepo } from '../db.js'
 // Opening the page offers three songs to start with. Only the one chosen is
 // played; the offer is dropped as soon as anything starts.
 //
-// Every song is the model's choice. While one plays, the next is picked and its
-// introduction voiced, so that skipping or reaching the end starts it at once.
-// The DJ voice rides over the new track's intro instead of leaving a silence.
+// A song asked for by name is searched for before the DJ says anything about
+// it. Errors the listener should know of: 600, that recording cannot be played
+// (a card then offers others to choose from); 601, the network let us down.
+//
+// A song marked "not for me" is never picked again, nor used as a stand-in;
+// asking for it by name still plays it.
+//
+// A song the model picks is played only if a result has its title and one of
+// its performers; anything else is passed over, not put on in its place.
+//
+// While one song plays, the next is picked and its introduction voiced, so that
+// skipping or reaching the end starts it at once. The DJ voice rides over the
+// new track's intro instead of leaving a silence.
+//
+// The songs picked that way take turns: one they liked before, out of the
+// records, then one the model suggests. Each play is written down with the
+// hour, the weather and how it ended, which is what the choosing goes by.
 
 const PER_WORD_MS = 240
 const PAUSE_BETWEEN_MS = Number(process.env.ZENDIA_DJ_PAUSE_MS ?? 180_000)
@@ -34,6 +53,10 @@ const CLAUDE_TIMEOUT_MS = 30_000
 const SPOKEN_UNIT = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]|[A-Za-z0-9\u00c0-\u024f'’]+/g
 // Songs heard this recently are passed over while there is anything else.
 const RECENT_SONGS = 20
+// As far back as a song still counts as heard before.
+const HEARD_SONGS = 5000
+// A song skipped unheard after this long was failing to load.
+const LOAD_GRACE_MS = 6000
 // Offered on the start screen.
 const PICKS = 3
 // Shown until the listener presses play and the first pick starts.
@@ -54,33 +77,59 @@ async function synthesizeSafely(text: string, language: Language): Promise<Synth
   }
 }
 
+const label = (pick: SongPick) => `${pick.title} - ${pick.artists.join(' / ')}`
+
+const songIds = (songs: Array<{ songId: string | null }>) =>
+  new Set(songs.flatMap((s) => (s.songId ? [s.songId] : [])))
+
 /**
- * First playable hit across the queries that is not in `recent`; failing that,
- * the first recent one as `repeat`. Throws only for errors that will not fix
- * themselves.
+ * First playable match across the picks that is in neither `recent` nor `heard`;
+ * failing that, the first that is only `heard` as `older`, and the first recent
+ * one as `repeat`. Disliked songs are passed over, and
+ * `disliked` says one was. Throws only for errors that will not fix
+ * themselves; `onError` hears of the others.
  */
 async function resolvePlayQueue(
-  queries: string[],
+  picks: SongPick[],
   excludeId: string | undefined,
   recent: ReadonlySet<string> = new Set(),
-): Promise<{ fresh: NcmSong | null; repeat: NcmSong | null }> {
+  onError?: () => void,
+  heard: ReadonlySet<string> = new Set(),
+): Promise<{
+  fresh: NcmSong | null
+  older: NcmSong | null
+  repeat: NcmSong | null
+  disliked: boolean
+}> {
+  let older: NcmSong | null = null
   let repeat: NcmSong | null = null
-  for (const query of queries) {
-    if (!query.trim()) continue
+  let disliked = false
+  for (const pick of picks) {
+    const query = `${pick.title} ${pick.artists[0]}`
     let hits
     try {
-      hits = await searchSong(query, 5)
+      // The right recording is often not among the first few.
+      hits = await searchSong(query, 20)
     } catch (err) {
       if (err instanceof NcmError && err.fatal) throw err
       console.warn(`[live] ncm search threw for "${query}":`, (err as Error).message)
+      onError?.()
       continue
     }
-    const playable = hits.filter((h) => h.id !== excludeId)
-    const fresh = playable.find((h) => !recent.has(h.id))
-    if (fresh) return { fresh, repeat }
+    const matched = matchPick(hits, pick)
+    if (matched.length === 0) {
+      const found = hits.slice(0, 3).map((h) => `${h.name} - ${h.artists.join(' / ')}`)
+      console.log(`[live] no match for ${label(pick)}; found: ${found.join('; ') || 'nothing playable'}`)
+    }
+    const allowed = matched.filter((h) => !isDisliked(h))
+    disliked ||= allowed.length < matched.length
+    const playable = allowed.filter((h) => h.id !== excludeId)
+    const fresh = playable.find((h) => !recent.has(h.id) && !heard.has(h.id))
+    if (fresh) return { fresh, older, repeat, disliked }
+    older ??= playable.find((h) => !recent.has(h.id)) ?? null
     repeat ??= playable[0] ?? null
   }
-  return { fresh: null, repeat }
+  return { fresh: null, older, repeat, disliked }
 }
 
 /** Null when the model failed or did not answer in the agreed shape. */
@@ -88,11 +137,13 @@ async function askDj(
   directive: string,
   systemPrompt: string,
   webSearch = false,
+  onCallFailed?: () => void,
 ): Promise<DjReply | null> {
   try {
     const result = await runLlm(directive, { systemPrompt, webSearch, timeoutMs: CLAUDE_TIMEOUT_MS })
     if (!result.ok) {
       console.warn(`[live] model failed in ${result.durationMs}ms:`, result.error?.slice(0, 200))
+      onCallFailed?.()
       return null
     }
     const reply = parseDjReply(result.text ?? '')
@@ -101,11 +152,12 @@ async function askDj(
       return null
     }
     console.log(
-      `[live] model ok in ${result.durationMs}ms, ${result.searches ?? 0} searches, ${reply.say.length} chars, play=${JSON.stringify(reply.play)}`,
+      `[live] model ok in ${result.durationMs}ms, ${result.searches ?? 0} searches, ${reply.say.length} chars, play=${JSON.stringify(reply.play)}${reply.want ? ` want=${JSON.stringify(reply.want)}` : ''}`,
     )
     return reply
   } catch (err) {
     console.warn('[live] generation threw:', (err as Error).message)
+    onCallFailed?.()
     return null
   }
 }
@@ -113,6 +165,15 @@ async function askDj(
 type Intro = { line: DjReply; voice: SynthResult | null; language: Language }
 // The song comes first, so a skip can start it while its intro is still coming.
 type Upcoming = { song: Promise<NcmSong | null>; intro: Promise<Intro | null> }
+
+// What the DJ says, in words that need no names when the language is English.
+const SORRY = {
+  // Another version is going on in its place.
+  nothing: (language: Language, asked: string, offering: boolean) =>
+    language === 'en'
+      ? `Sorry, that one isn't licensed here and can't be played. ${offering ? 'Pick one of these, or write your own.' : 'Tell me another one.'}`
+      : `抱歉，${asked || '这首歌'}无版权，无法播放。${offering ? '这几首能放，挑一个，或者自己写一首。' : '想听别的，直接告诉我。'}`,
+}
 
 export function startLiveDJ(hub: Hub): () => Promise<void> {
   let stopped = false
@@ -149,6 +210,89 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
   // line takes it; flushTrackCard shows it alone when no line is coming.
   let pendingTrack: TrackCard | null = null
   let nextTurnTimer: ReturnType<typeof setTimeout> | null = null
+  // The card offering other songs, while it can still be used.
+  let card: { id: string; language: Language; songs: Map<string, NcmSong> } | null = null
+
+  const closeCard = (status: CardStatus) => {
+    if (!card) return
+    hub.emit({ type: 'message_a2ui', id: card.id, messages: closedCard(card.id, card.language, status) })
+    card = null
+  }
+
+  const showCard = (songs: NcmSong[], asked: string, language: Language) => {
+    closeCard({ kind: 'expired' })
+    const id = `choices-${Date.now()}`
+    hub.emit({
+      type: 'message_new',
+      message: {
+        id,
+        ts: Math.floor((Date.now() - hub.sessionStartedAt) / 1000),
+        type: 'choices',
+        text: '',
+        status: 'done',
+        a2ui: buildCard(id, language, asked, songs),
+      },
+    })
+    card = { id, language, songs: new Map(songs.map((s) => [s.id, s])) }
+  }
+
+  // Where a song came from: the model's suggestion unless noted here.
+  const origins = new WeakMap<NcmSong, PlaySource>()
+  // The last song put on came out of the records, so the next one is new.
+  let recalledLast = false
+  // The record of the song that is on.
+  let record: {
+    id: number
+    startedAt: number
+    heard: boolean
+    positionSec: number
+    at: number
+  } | null = null
+
+  const openRecord = (next: NcmSong, source: PlaySource) => {
+    const now = Date.now()
+    const id = playsRepo.add({
+      songId: next.id,
+      originalId: next.originalId,
+      title: next.name,
+      artists: next.artists,
+      album: next.album,
+      durationSec: next.durationSec,
+      ...(next.coverUrl && { coverUrl: next.coverUrl }),
+      source,
+      slot: slotOf(new Date()),
+    })
+    record = { id, startedAt: now, heard: false, positionSec: 0, at: now }
+    void getWeather()
+      .then((weather) => {
+        if (weather) playsRepo.setWeather(id, skyOf(weather.code), weather.tempC)
+      })
+      .catch((err: Error) => console.warn('[live] no weather for the record:', err.message))
+  }
+
+  // Writes down how the song that is on came to an end.
+  const closeRecord = (outcome: PlayOutcome) => {
+    if (!record) return
+    const { id, startedAt, heard, positionSec, at } = record
+    record = null
+    // The position is only read every couple of seconds.
+    const since = player.playing ? Math.min(2, (Date.now() - at) / 1000) : 0
+    const unloaded = !heard && Date.now() - startedAt > LOAD_GRACE_MS
+    playsRepo.end(
+      id,
+      outcome === 'skipped' && unloaded ? 'error' : outcome,
+      heard ? positionSec + since : 0,
+    )
+  }
+
+  // Every change of the next song goes through here, so the page shows it.
+  const setUpcoming = (value: Upcoming | null) => {
+    upcoming = value
+    hub.setNextSong({ title: null })
+    void value?.song.then((song) => {
+      if (upcoming === value && !stopped) hub.setNextSong(song ? { title: song.name } : null)
+    })
+  }
 
   const publishPlayer = () => {
     hub.emit({
@@ -185,6 +329,7 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
 
   const player = new Player({
     onProgress: (positionSec, durationSec) => {
+      if (record) Object.assign(record, { heard: true, positionSec, at: Date.now() })
       playbackFailures = 0
       if (errorMessage) {
         errorMessage = undefined
@@ -197,8 +342,13 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
       if (player.hasTrack && !player.playing) wanting = false
       publishPlayer()
     },
-    onEnded: () => hub.requestHandoff('ended'),
+    onEnded: () => {
+      closeRecord('finished')
+      hub.requestHandoff('ended')
+    },
     onError: (error) => {
+      // A failed pause leaves the song on; only a lost song ends its record.
+      if (!player.hasTrack) closeRecord('error')
       playbackFailures++
       if (error.fatal || playbackFailures >= MAX_PLAYBACK_FAILURES) {
         halt(error.message)
@@ -227,7 +377,11 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
     const songEndedMeanwhile = runImmediatelyAfterTurn
     runImmediatelyAfterTurn = false
     if (replyIfPending()) return
-    if (!wanting) return
+    if (!wanting) {
+      // Nothing is choosing while paused.
+      if (!upcoming) hub.setNextSong(null)
+      return
+    }
     if (!upcoming && player.hasTrack) prepareNext()
     if (!player.hasTrack) {
       scheduleNextTurn(songEndedMeanwhile ? 0 : RETRY_MS)
@@ -251,7 +405,9 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
 
   const unsubscribeUserMessage = hub.onUserMessage((text) => {
     pendingUserMessage = text
-    upcoming = null
+    // They have moved on from the choices.
+    closeCard({ kind: 'expired' })
+    setUpcoming(null)
     draft++
     console.log(`[live] user message: ${JSON.stringify(text.slice(0, 60))}`)
     // Cut the current line so the reply is not kept waiting.
@@ -273,6 +429,9 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
         return
       case 'play_pick':
         void playPick(control.id)
+        return
+      case 'a2ui_action':
+        useCard(control.action)
         return
       case 'set_language':
         // The line being spoken finishes; the one waiting is written again.
@@ -311,6 +470,31 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
     }
   }
 
+  // A button on the card: one of its songs, or one they wrote themselves.
+  function useCard({ name, surfaceId, context }: A2uiAction) {
+    // An older card, or one already used on another page.
+    if (!card || surfaceId !== card.id) return
+    if (name === 'pick_candidate') {
+      const song = card.songs.get(String(context?.songId))
+      if (!song) return
+      closeCard({ kind: 'picked', song })
+      // It plays now, and is introduced like any other.
+      setUpcoming({ song: Promise.resolve(song), intro: Promise.resolve(null) })
+      draft++
+      skipToNext()
+    } else if (name === 'request_song') {
+      const text = typeof context?.text === 'string' ? context.text.trim().slice(0, 100) : ''
+      if (!text) return
+      closeCard({ kind: 'typed', text })
+      // The same as asking in the chat box.
+      hub.handleClientEvent({
+        type: 'user_message',
+        text: `${hub.getLanguage() === 'en' ? 'Play' : '点歌'}：${text}`,
+        clientMsgId: randomUUID(),
+      })
+    }
+  }
+
   const generateTurn = async () => {
     if (stopped || turnInFlight) return
     if (!wanting && pendingUserMessage === null) return
@@ -328,7 +512,7 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
     const language = hub.getLanguage()
 
     // Weather goes into context every turn so the model can use it as a
-    // silent signal for song selection (per user/mood-rules.md). The
+    // silent signal for song selection. The
     // persona governs whether it's spoken aloud — only on the first
     // intro of the session, otherwise it shapes picks invisibly.
     const weather = await getWeather()
@@ -349,8 +533,12 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
     const reply = await askDj(
       directive,
       userMessage
-        ? `${ctx.systemPrompt}\n\n---\n\n# User input\n\nThe listener just said: "${userMessage}"`
+        ? `${ctx.systemPrompt}${historyNote(weather)}\n\n---\n\n# User input\n\nThe listener just said: "${userMessage}"`
         : ctx.systemPrompt,
+      false,
+      () => {
+        if (userMessage && mine === turn) notify(601, '网络错误，请稍后再试')
+      },
     )
 
     if (stopped) return
@@ -364,19 +552,56 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
       // If this was a reply turn (user message in flight), drop the
       // "thinking…" indicator so the UI doesn't hang on it.
       if (mode === 'reply') hub.emit({ type: 'dj_thinking', on: false })
+      // Their message dropped the next song; choose one again.
+      if (!upcoming && wanting && player.hasTrack) prepareNext()
       if (!replyIfPending() && wanting) scheduleNextTurn(MIN_TURN_MS)
       return
     }
 
-    const found = await resolvePlayQueue(reply.play, lastSongId).catch((err: NcmError) => {
-      halt(err.message)
-      return null
-    })
+    // Set when searching itself failed, which is not the song being unavailable.
+    let searchFailed = false
+    const want = userMessage ? reply.want : undefined
+    let found: Found = { song: null, unavailable: false, others: [] }
+    // None of the model's own suggestions can go on: not there, or disliked.
+    // Nothing they named was refused, so licensing is not mentioned.
+    let noneFit = false
+    try {
+      if (want) {
+        // What is already on is no offer.
+        found = await findRequested(
+          want,
+          (s) => isDisliked(s) || (player.hasTrack && s.id === lastSongId),
+        )
+      } else {
+        const queued = await resolvePlayQueue(reply.play, lastSongId, undefined, () => {
+          searchFailed = true
+        })
+        found.song = queued.fresh ?? queued.repeat
+        noneFit = !found.song && reply.play.length > 0
+      }
+    } catch (err) {
+      if (err instanceof NcmError && err.fatal) halt(err.message)
+      else {
+        console.warn('[live] search failed:', (err as Error).message)
+        searchFailed = true
+      }
+    }
     if (stopped || mine !== turn) return
-    const nextSong = found?.fresh ?? found?.repeat ?? null
-
+    const nextSong = found.song
+    // Naming a song says they like it; a stand-in for it says nothing.
+    if (want && nextSong && !found.unavailable) origins.set(nextSong, 'asked')
+    // Only the listener is told; a pick of the DJ's own just goes unplayed.
+    const offline = userMessage !== null && searchFailed && !nextSong
+    const missing = userMessage !== null && found.unavailable && !offline
+    const asked = want ? `${want.artist || want.originalArtist}版《${want.title}》`.replace(/^版/, '') : ''
     if (reply.play.length > 0 && !nextSong) {
-      console.warn(`[live] could not resolve any of: ${JSON.stringify(reply.play)}`)
+      console.warn(`[live] could not resolve any of: ${reply.play.map(label).join('; ')}`)
+    }
+    if (offline) notify(601, '网络错误，请稍后再试')
+    if (missing) {
+      const offered = found.others.map((s) => `${s.name} - ${s.artists.join('、')}`)
+      console.warn(`[live] 600: ${asked} -> offering ${offered.join('; ') || 'nothing'}`)
+      notify(600, `抱歉，该曲无版权/无法播放${asked ? `：${asked}` : ''}`)
     }
     // A song they asked for is introduced in full, like any other.
     if (userMessage && nextSong && tryStartNextSong(nextSong, true)) {
@@ -395,6 +620,19 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
       return
     }
 
+    // Nothing changed, so do not let the line written before the search stand.
+    if (offline || missing) {
+      reply.say = offline
+        ? language === 'en'
+          ? 'Sorry, the network let me down. Ask me again in a moment.'
+          : '抱歉，网络出错了，待会儿再点一次。'
+        : SORRY.nothing(language, asked, found.others.length > 0)
+    } else if (userMessage && noneFit && !searchFailed) {
+      reply.say =
+        language === 'en'
+          ? "I couldn't find anything fitting just now. Try asking another way."
+          : '暂时挑不到合适的歌，换个说法试试。'
+    }
     const voice = await synthesizeSafely(reply.say, language)
     if (stopped || mine !== turn) return
     // The language was switched while this was being made: make it again.
@@ -423,6 +661,8 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
       if (!startedAtIntro && tryStartNextSong(nextSong, forceSwap)) flushTrackCard()
       finishTurn(turnStart)
     })
+    // Under the line that introduces it.
+    if (missing) showCard(found.others, asked, language)
   }
 
   /** Asks the model for a playable song, a second time if none of the first can be. */
@@ -435,29 +675,45 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
       },
     })
     const recent = messagesRepo.recentSongs(RECENT_SONGS)
-    const recentIds = new Set(recent.flatMap((s) => (s.songId ? [s.songId] : [])))
+    const recentIds = songIds(recent)
+    const heard = songIds(messagesRepo.recentSongs(HEARD_SONGS))
     const directive = buildDjDirective({
       ...(currentSong ? { nowPlaying: currentSong } : {}),
       mode: 'pick',
       ...(recent.length > 0 ? { recentlyPlayed: recent.map((s) => s.text) } : {}),
     })
+    const system = ctx.systemPrompt + historyNote(weather)
 
     const failed: string[] = []
+    let older: NcmSong | null = null
     let repeat: NcmSong | null = null
     for (let attempt = 0; attempt < 2 && !stopped; attempt++) {
       const reply = await askDj(
         directive,
         failed.length > 0
-          ? `${ctx.systemPrompt}\n\n---\n\n# User input\n\nNone of these could be played: ${failed.join('; ')}. Suggest different songs.`
-          : ctx.systemPrompt,
+          ? `${system}\n\n---\n\n# User input\n\nNone of these could be used, being unplayable or already heard: ${failed.join('; ')}. Suggest different songs.`
+          : system,
       )
       if (!reply) break
-      const found = await resolvePlayQueue(reply.play, lastSongId, recentIds)
+      const found = await resolvePlayQueue(reply.play, lastSongId, recentIds, undefined, heard)
       if (found.fresh) return found.fresh
+      older ??= found.older
       repeat ??= found.repeat
-      failed.push(...reply.play)
+      failed.push(...reply.play.map(label))
     }
-    return repeat
+    return older ?? repeat
+  }
+
+  /** A song out of the records to play again, if one will do. */
+  async function recall(): Promise<NcmSong | null> {
+    const exclude = songIds(messagesRepo.recentSongs(RECENT_SONGS))
+    if (lastSongId !== undefined) exclude.add(lastSongId)
+    const song = recallSong(await getWeather(), exclude)
+    if (song) {
+      origins.set(song, 'recall')
+      console.log(`[live] from the records: ${song.name}`)
+    }
+    return song
   }
 
   /** Up to three playable songs to start with, unheard ones first. */
@@ -470,11 +726,12 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
       },
     })
     const recent = messagesRepo.recentSongs(RECENT_SONGS)
-    const recentIds = new Set(recent.flatMap((s) => (s.songId ? [s.songId] : [])))
+    const recentIds = songIds(recent)
     const directive = buildDjDirective({
       mode: 'lineup',
       ...(recent.length > 0 ? { recentlyPlayed: recent.map((s) => s.text) } : {}),
     })
+    const system = ctx.systemPrompt + historyNote(weather)
 
     const fresh: NcmSong[] = []
     const repeats: NcmSong[] = []
@@ -485,19 +742,19 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
       const reply = await askDj(
         directive,
         failed.length > 0
-          ? `${ctx.systemPrompt}\n\n---\n\n# User input\n\nNone of these could be played: ${failed.join('; ')}. Suggest different songs.`
-          : ctx.systemPrompt,
+          ? `${system}\n\n---\n\n# User input\n\nNone of these could be played: ${failed.join('; ')}. Suggest different songs.`
+          : system,
       )
       if (!reply) break
       // A batch at a time: the page is waiting, and one search takes over a second.
       for (let i = 0; i < reply.play.length && wanted(); i += PICKS) {
         const batch = reply.play.slice(i, i + PICKS)
         const results = await Promise.all(
-          batch.map((query) => resolvePlayQueue([query], undefined, recentIds)),
+          batch.map((pick) => resolvePlayQueue([pick], undefined, recentIds)),
         )
         results.forEach((found, n) => {
           const song = found.fresh ?? found.repeat
-          if (!song) failed.push(batch[n]!)
+          if (!song) failed.push(label(batch[n]!))
           else if (![...fresh, ...repeats].some((s) => s.id === song.id)) {
             ;(found.fresh ? fresh : repeats).push(song)
           }
@@ -545,8 +802,9 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
     const chosen = songs.find((s) => s.id === id)
     // Something else may have started meanwhile.
     if (!chosen || stopped || lastSongId !== undefined) return
+    origins.set(chosen, 'picked')
     opening = chosen
-    upcoming = null
+    setUpcoming(null)
     draft++
     skipToNext()
   }
@@ -559,11 +817,15 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
       // They may have asked for something else while it was being put together.
       if (lastSongId === undefined) opening ??= songs[0] ?? null
     }
-    return opening ?? pickSong()
+    if (opening) return opening
+    return (recalledLast ? null : await recall()) ?? pickSong()
   }
 
   // The introduction is looked up on the web and written for this exact track.
-  async function writeIntro(song: NcmSong, userMessage?: string): Promise<Intro> {
+  async function writeIntro(
+    song: NcmSong,
+    userMessage?: string,
+  ): Promise<Intro> {
     const language = hub.getLanguage()
     const artist = song.artists.join(', ')
     const weather = await getWeather()
@@ -631,7 +893,7 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
   function prepareNext() {
     if (stopped) return
     const song = chooseNext().catch(couldNotPrepare)
-    upcoming = { song, intro: draftIntro(song) }
+    setUpcoming({ song, intro: draftIntro(song) })
   }
 
   // Puts on a new song and introduces it, using what was prepared if anything.
@@ -649,6 +911,9 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
     const prepared = upcoming
     hub.emit({ type: 'dj_thinking', on: true })
     let song = (await prepared?.song) ?? null
+    // Marked "not for me" after it was prepared: drop it and its introduction.
+    const stale = song !== null && isDisliked(song)
+    if (stale) song = null
     if (!song) {
       try {
         song = await chooseNext()
@@ -677,12 +942,12 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
       return
     }
     // The music starts first; an intro that is not ready yet follows it in.
-    upcoming = null
+    setUpcoming(null)
     if (!tryStartNextSong(song, false)) {
       release()
       return
     }
-    const intro = await currentIntro(song, prepared?.intro)
+    const intro = await currentIntro(song, stale ? undefined : prepared?.intro)
     if (stopped || !intro || mine !== turn) return
     if (!wanting || pendingUserMessage !== null) {
       flushTrackCard()
@@ -695,6 +960,7 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
 
   // Skip: silence the old line and the old song at once, then put on the next.
   function skipToNext() {
+    closeRecord('skipped')
     wanting = true
     errorMessage = undefined
     endSpeech?.()
@@ -715,6 +981,10 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
     // Whatever starts, the songs offered and not taken are forgotten.
     offered = null
     opening = null
+    closeRecord('replaced')
+    const source = origins.get(next) ?? 'dj'
+    recalledLast = source === 'recall'
+    openRecord(next, source)
 
     const song: Song = {
       id: next.id,
@@ -753,6 +1023,20 @@ export function startLiveDJ(hub: Hub): () => Promise<void> {
     keepQuiet = false
     prepareNext()
     return true
+  }
+
+  // A line of its own in the chat, with a code the listener can quote.
+  function notify(code: 600 | 601, text: string) {
+    hub.emit({
+      type: 'message_new',
+      message: {
+        id: `error-${code}-${Date.now()}`,
+        ts: Math.floor((Date.now() - hub.sessionStartedAt) / 1000),
+        type: 'system',
+        text: `错误 ${code} · ${text}`,
+        status: 'done',
+      },
+    })
   }
 
   function flushTrackCard() {

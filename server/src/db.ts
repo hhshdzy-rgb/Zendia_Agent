@@ -122,6 +122,147 @@ export const settingsRepo = {
   },
 }
 
+db.exec(`
+  CREATE TABLE IF NOT EXISTS disliked_songs (
+    song_id    TEXT PRIMARY KEY,
+    title      TEXT NOT NULL,
+    artist     TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )
+`)
+
+export type Disliked = { songId: string; title: string; artist: string }
+
+const dislikedStmts = {
+  add: db.prepare(`
+    INSERT OR IGNORE INTO disliked_songs (song_id, title, artist, created_at)
+    VALUES (@songId, @title, @artist, @createdAt)
+  `),
+  all: db.prepare(`SELECT song_id AS songId, title, artist FROM disliked_songs`),
+}
+
+export const dislikedRepo = {
+  add(song: Disliked): void {
+    dislikedStmts.add.run({ ...song, createdAt: Date.now() })
+  },
+  all(): Disliked[] {
+    return dislikedStmts.all.all() as Disliked[]
+  },
+}
+
+// One row each time a song is put on: the conditions then, and what became of
+// it. Both ids are kept so that it can be played again.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS plays (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    song_id      TEXT NOT NULL,
+    original_id  INTEGER NOT NULL,
+    title        TEXT NOT NULL,
+    artists      TEXT NOT NULL,
+    album        TEXT NOT NULL,
+    duration_sec REAL NOT NULL,
+    cover_url    TEXT,
+    source       TEXT NOT NULL,
+    started_at   INTEGER NOT NULL,
+    slot         TEXT NOT NULL,
+    sky          TEXT,
+    temp_c       REAL,
+    outcome      TEXT,
+    listened_sec REAL,
+    liked        INTEGER NOT NULL DEFAULT 0
+  )
+`)
+
+/** Who chose the song: the model, the records, or the listener by name or card. */
+export type PlaySource = 'dj' | 'recall' | 'asked' | 'picked'
+/** Null outcome: still on, or the station closed while it was. */
+export type PlayOutcome = 'finished' | 'skipped' | 'replaced' | 'error'
+
+export type NewPlay = {
+  songId: string
+  originalId: number
+  title: string
+  artists: string[]
+  album: string
+  durationSec: number
+  coverUrl?: string
+  source: PlaySource
+  slot: string
+}
+
+export type Play = NewPlay & {
+  sky: string | null
+  outcome: PlayOutcome | null
+  listenedSec: number | null
+  liked: boolean
+}
+
+const playStmts = {
+  add: db.prepare(`
+    INSERT INTO plays (
+      song_id, original_id, title, artists, album, duration_sec, cover_url,
+      source, slot, started_at
+    )
+    VALUES (
+      @songId, @originalId, @title, @artists, @album, @durationSec, @coverUrl,
+      @source, @slot, @startedAt
+    )
+  `),
+  weather: db.prepare(`UPDATE plays SET sky = @sky, temp_c = @tempC WHERE id = @id`),
+  end: db.prepare(`
+    UPDATE plays SET outcome = @outcome, listened_sec = @listenedSec WHERE id = @id
+  `),
+  like: db.prepare(`
+    UPDATE plays SET liked = @liked
+    WHERE id = (SELECT MAX(id) FROM plays WHERE song_id = @songId)
+  `),
+  all: db.prepare(`
+    SELECT song_id AS songId, original_id AS originalId, title, artists, album,
+      duration_sec AS durationSec, cover_url AS coverUrl, source, slot, sky,
+      outcome, listened_sec AS listenedSec, liked
+    FROM plays
+    ORDER BY id DESC
+    LIMIT 2000
+  `),
+}
+
+export const playsRepo = {
+  /** Returns the row's number, which the calls below take. */
+  add(play: NewPlay): number {
+    const { lastInsertRowid } = playStmts.add.run({
+      ...play,
+      artists: JSON.stringify(play.artists),
+      coverUrl: play.coverUrl ?? null,
+      startedAt: Date.now(),
+    })
+    return Number(lastInsertRowid)
+  },
+  setWeather(id: number, sky: string, tempC: number): void {
+    playStmts.weather.run({ id, sky, tempC })
+  },
+  end(id: number, outcome: PlayOutcome, listenedSec: number): void {
+    playStmts.end.run({ id, outcome, listenedSec })
+  },
+  /** Marks the latest time the song was played. */
+  setLiked(songId: string, liked: boolean): void {
+    playStmts.like.run({ songId, liked: liked ? 1 : 0 })
+  },
+  /** Newest first. */
+  all(): Play[] {
+    type Stored = Omit<Play, 'artists' | 'liked' | 'coverUrl'> & {
+      artists: string
+      liked: number
+      coverUrl: string | null
+    }
+    return (playStmts.all.all() as Stored[]).map(({ coverUrl, ...row }) => ({
+      ...row,
+      artists: JSON.parse(row.artists) as string[],
+      liked: row.liked === 1,
+      ...(coverUrl && { coverUrl }),
+    }))
+  },
+}
+
 const stmts = {
   insert: db.prepare(`
     INSERT OR IGNORE INTO messages (

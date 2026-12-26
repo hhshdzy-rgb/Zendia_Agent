@@ -53,8 +53,7 @@ const stopDj = DJ_MODE === 'script' ? startScriptedDJ(hub) : startLiveDJ(hub)
 // the in-module cache (10 min), so the cache gets refilled on this clock.
 const WEATHER_REFRESH_MS = 15 * 60 * 1000
 async function refreshWeather() {
-  const snap = await getWeather()
-  if (snap) hub.setWeather(snap)
+  hub.setWeather(await getWeather())
 }
 void refreshWeather()
 const weatherTimer = setInterval(() => void refreshWeather(), WEATHER_REFRESH_MS)

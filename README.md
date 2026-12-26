@@ -94,6 +94,22 @@ plays, a refresh shows the same three. Closing the page does not stop the music;
 stopping the server does. After pulling new code, run `npm run install:all` and
 `npm run build`, then restart the server.
 
+### Asking for a song
+
+Type what you want. Name a singer and you get that singer's version (the studio
+one unless you ask for live); give only a title and you get the original. The DJ
+searches before speaking. If the version you asked for cannot be played,
+nothing is swapped in: the current song carries on and a card in the chat offers
+up to three songs that can be played (other recordings of it first, then other
+songs by that singer) and a box to write your own; what you pick plays at once.
+The card is described in [A2UI](https://a2ui.org) and drawn with
+`@a2ui/react`. The notice on the page has a code:
+
+| Code | Meaning |
+|---|---|
+| 600 | Not licensed, or cannot be played |
+| 601 | Network error (the model or the search could not be reached) |
+
 Using `ncm-cli` for something else while Zendia runs will take over its
 playback.
 
@@ -133,10 +149,11 @@ free, global coverage. Cached for 10 minutes per process.
 
 Coordinate resolution priority:
 
-1. `WEATHER_LAT` + `WEATHER_LON` env vars (explicit; wins).
-2. Auto-detect via outbound IP geolocation (api.ipify.org → ipapi.co).
+1. The city picked in the page (click the weather line), kept on this computer.
+2. `WEATHER_LAT` + `WEATHER_LON` env vars.
+3. Auto-detect via outbound IP geolocation (ipapi.co).
    City-level accuracy, no setup needed.
-3. Skip — DJ just doesn't get a weather line.
+4. Skip — DJ just doesn't get a weather line.
 
 So out of the box, weather works without any config. Override only if
 auto-detect lands in the wrong city (VPN, ISP routing) or you want a

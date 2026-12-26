@@ -88,6 +88,19 @@ npm start                            # 浏览器打开 http://localhost:8910
 三首都不保留。开始放歌前刷新页面还是这三首。选了歌电台才开始出声。关掉网页音乐继续放,停掉服务音乐也停。更新代码后运行
 `npm run install:all` 和 `npm run build`,再重启服务。
 
+### 点歌
+
+直接打字点歌。说了歌手,就放这位歌手的版本(没要现场版时优先录音室版);
+只说歌名,放原版。DJ 会先搜到能放的歌再开口。想要的版本放不了时不会自动替换:
+当前的歌照旧,聊天里弹出一张卡片,列最多三首能放的歌(同一首歌的其他版本优先,
+不够用同一歌手的歌补),另有一个输入框可以自己写;选中的马上放。卡片用
+[A2UI](https://a2ui.org) 描述,页面用 `@a2ui/react` 画。页面上的提示带错误码:
+
+| 错误码 | 含义 |
+|---|---|
+| 600 | 该曲无版权/无法播放 |
+| 601 | 网络错误(连不上模型,或搜歌失败) |
+
 Zendia 运行时如果在别处用 `ncm-cli` 放歌,两边会互相抢播放。
 
 ## 换 LLM 后端(国内用户必看)
@@ -126,10 +139,10 @@ DJ context 里会带一行实时天气,让 Claude 偶尔聊一下窗外
 
 **经纬度从哪儿来**(按优先级):
 
-1. `WEATHER_LAT` + `WEATHER_LON` 显式设了 → 用这个
-2. 没设 → 启动时自动 GET 公网 IP(`api.ipify.org`)+ IP 地理(`ipapi.co`),
-   城市级精度,无配置
-3. 都失败 → 跳过
+1. 页面上选过的城市(点天气那一行搜索,存在本机)→ 用这个
+2. `WEATHER_LAT` + `WEATHER_LON` 显式设了 → 用这个
+3. 都没有 → 按公网 IP 自动定位(`ipapi.co`),城市级精度,无配置
+4. 都失败 → 跳过
 
 也就是说**默认零配置**就能跑。只在两种情况下需要手动设:
 - VPN 出口在错误城市
@@ -164,7 +177,7 @@ cd server && npm run weather:smoke
 | `NCM_CLI_PATH` | 可选 | 找不到 ncm-cli 时,指向它的 `dist/index.js` |
 | `ZENDIA_MPV` | 可选 | DJ 语音用的 mpv 路径 |
 | `VOLC_TTS_API_KEY` | 二选一 | 火山豆包语音合成 3.0 的 API Key,填了就用火山 |
-| `VOLC_TTS_VOICE` | 可选 | 3.0 音色 id(要能说中文),中文音色,默认 `multi_female_zhixingnv_v3_uranus_bigtts`(知性女声) |
+| `VOLC_TTS_VOICE` | 可选 | 3.0 音色 id(要能说中文),中文音色,默认 `multi_female_liuchangnv_v3_uranus_bigtts`(流畅女声,按“像朋友聊天”的语气说) |
 | `VOLC_TTS_VOICE_EN` | 可选 | 英文音色,默认 `multi_female_lisa_v3_uranus_bigtts`(Lisa) |
 | `FISH_API_KEY` | 二选一 | Fish Audio API key,没填火山时用它 |
 | `FISH_VOICE_ID` | 可选 | DJ 用的中文 voice id |

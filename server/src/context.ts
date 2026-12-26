@@ -72,11 +72,21 @@ function deriveDaySegment(now: Date): string {
   return 'night'
 }
 
+// This computer's clock with its offset, e.g. 2026-05-03T22:10-07:00. The model
+// reads the hour straight off it, so it must not be UTC.
+export function localTime(now: Date): string {
+  const offset = -now.getTimezoneOffset()
+  const two = (n: number) => String(Math.floor(Math.abs(n))).padStart(2, '0')
+  const date = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`
+  const time = `${two(now.getHours())}:${two(now.getMinutes())}`
+  return `${date}T${time}${offset < 0 ? '-' : '+'}${two(offset / 60)}:${two(offset % 60)}`
+}
+
 function formatEnvironment(env: Environment | undefined): string {
   const lines: string[] = []
   const now = env?.now ?? new Date()
   const dow = now.toLocaleDateString('en-US', { weekday: 'long' })
-  lines.push(`- now: ${now.toISOString()}`)
+  lines.push(`- now: ${localTime(now)}`)
   lines.push(`- day-of-week: ${dow}`)
   lines.push(`- day-segment: ${deriveDaySegment(now)}`)
   if (env?.weather) lines.push(`- weather: ${env.weather}`)
