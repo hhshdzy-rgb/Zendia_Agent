@@ -40,14 +40,14 @@
   width: 32px;
   height: 32px;
   border-radius: 50%;
-  background: linear-gradient(135deg, var(--brand), var(--brand-deep));
+  background: var(--text);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   font-family: var(--pixel);
   font-size: 22px;
   line-height: 1;
-  color: #fff;
+  color: var(--bg);
   text-decoration: none;
   user-select: none;
   cursor: pointer;
@@ -64,7 +64,7 @@
   font-size: 26px;
   line-height: 1;
   letter-spacing: 0.06em;
-  color: var(--brand);
+  color: var(--text);
 }
 
 .clock {
@@ -537,7 +537,7 @@ button.pick {
 
 button.pick:hover,
 button.pick:focus-visible {
-  border-color: var(--brand);
+  border-color: var(--text);
   transform: translateY(-2px);
 }
 
@@ -571,8 +571,10 @@ button.pick:focus-visible {
   width: 32px;
   height: 32px;
   border-radius: 50%;
-  background: var(--brand);
+  /* The same white as the player's play button, ringed to show on pale covers. */
+  background: var(--text);
   color: var(--bg);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25);
 }
 
 .pick-title,
@@ -713,8 +715,8 @@ button.pick:focus-visible {
   font-family: var(--pixel);
   font-size: 16px;
   letter-spacing: 0.02em;
-  background: linear-gradient(135deg, var(--brand), var(--brand-deep));
-  color: #fff;
+  background: var(--text);
+  color: var(--bg);
   user-select: none;
 }
 
@@ -845,7 +847,7 @@ button.pick:focus-visible {
   height: 38px;
   flex-shrink: 0;
   border-radius: 50%;
-  background: var(--brand);
+  background: var(--text);
   color: var(--bg);
   display: inline-flex;
   align-items: center;
@@ -854,8 +856,7 @@ button.pick:focus-visible {
 }
 
 .chat-input-send:not(:disabled):hover {
-  background: var(--brand-deep);
-  color: #fff;
+  background: #fff;
 }
 
 .chat-input-send:disabled {
